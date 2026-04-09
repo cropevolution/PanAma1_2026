@@ -1,0 +1,56 @@
+---
+title: "Untitled"
+author: "eludwig2"
+date: "`r Sys.Date()`"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+
+library(tidyverse)
+library(ggplot2)
+
+
+setwd("/Users/ellaludwig/hpc_mount/arc/")
+
+```
+
+```{r}
+setwd("/Users/ellaludwig/hpc_mount/arc/")
+
+rna_exp <- read.csv("runs/panama1/hypo_mapping_pop/AHq011814_expression.csv", header = TRUE)
+rna_exp <- rna_exp %>% 
+  filter(organ != "water_stressed") %>%
+  mutate(organ = recode(
+      organ,
+      cotyledons = "Cotyledons",
+      root = "Root",
+      stem = "Stem",
+      leaf = "Leaf",
+      flower = "Flower",
+      young_seed = "Young Seed",
+      mature_seed = "Mature Seed"
+    ),
+    organ = reorder(organ, TPM, decreasing = T))
+
+
+
+ggplot(rna_exp, aes(x = organ, y = TPM)) +
+  geom_col() +
+  theme_minimal() +
+  labs(
+    x = NULL,
+    y = "Transcripts per million (TPM)"
+  ) +
+  theme(
+    axis.title = element_text(size = 18),
+    axis.text.x = element_text(angle = 45, hjust = 1, vjust = 1.2, size = 14),
+    axis.text.y = element_text(size = 14),
+    panel.grid.major.x = element_blank()
+  )
+ggsave("runs/panama1/plots/AHq011814_expression_plot.pdf", height = 6, width = 6)
+ggsave("runs/panama1/plots/AHq011814_expression_plot.png", height = 6, width = 6, dpi = 600)
+
+```
+

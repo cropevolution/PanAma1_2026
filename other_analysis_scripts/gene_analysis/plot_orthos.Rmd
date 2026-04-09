@@ -1,0 +1,912 @@
+---
+title: "plot_orthos"
+author: "eludwig2"
+date: "`r Sys.Date()`"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+
+library(tidyverse)
+library(UpSetR)
+library(ggbreak)
+
+setwd("/Users/ellaludwig/hpc_mount/arc/")
+
+```
+
+
+
+## Orthogroups
+
+Read in orthofinder data and format
+```{r}
+
+setwd("/Users/ellaludwig/hpc_mount/arc/")
+
+orthogroups <- read.delim("runs/panama1/orthofinder/with_outgroup/Phylogenetic_Hierarchical_Orthogroups/N1.tsv", check.names = FALSE)
+
+orthogroups_filt <- orthogroups %>%
+  select(-c(`BeetSet-2.genes.1408.pep`, OG, `Gene Tree Parent Clade`))%>%
+  rename(
+    `A. caudatus` = `AM00588_softmasked.filtered.prot`,
+    `A. cruentus` = `AM01297_softmasked.filtered.prot`,
+    `A. hybridus` = `AM01113_softmasked.filtered.prot`,
+    `A. hypochondriacus` = `AM01080_softmasked.filtered.prot`,
+    `A. quitensis` = `AM00359_softmasked.filtered.prot`,
+    `A. hypochondriacus v3` = `Ahypochondriacus_v3.prot`,
+    `Orthogroup` = `HOG`
+    )
+
+# Create a binary presence/absence matrix: 1 if a species has any gene in the orthogroup, 0 if not
+ortho_matrix <- orthogroups_filt %>%
+  column_to_rownames(var = "Orthogroup") %>%
+  mutate_all(~ ifelse(. != "", 1, 0))
+
+
+
+```
+
+
+```{r}
+genome_cols <- colnames(orthogroups_filt)[-1]
+
+long_genes <- orthogroups_filt %>%
+  pivot_longer(
+    cols = all_of(genome_cols),
+    names_to = "genome",
+    values_to = "genes"
+  ) %>%
+  filter(!is.na(genes), genes != "") %>%
+  separate_rows(genes, sep = ",\\s*") %>%
+  rename(gene = genes)
+
+
+upset_df <- long_genes %>%
+  mutate(value = 1L) %>%
+  pivot_wider(
+    names_from = genome,
+    values_from = value,
+    values_fill = list(value = 0L)
+  ) %>%
+  select(-Orthogroup, -gene)
+
+
+upset(
+  upset_df,
+  sets = colnames(upset_df),
+  order.by = "freq",
+  empty.intersections = "off"
+)
+
+```
+
+
+
+
+
+
+
+
+Plot Upset plot
+```{r}
+
+# Remove core orthos
+ortho_matrix_filt <- ortho_matrix %>%
+  rownames_to_column("rowname") %>%
+  rowwise() %>%
+  mutate(genomes_present = sum(c_across(starts_with("A.")), na.rm = TRUE)) %>%
+  ungroup() %>%
+  filter(genomes_present != 6) %>%
+  select(-genomes_present) %>%
+  column_to_rownames("rowname")
+
+
+pdf("runs/panama1/plots/orthofinder_upset_plot_labels.pdf", width = 20, height = 10)
+upset(ortho_matrix, 
+      sets = c("A. quitensis", "A. caudatus", "A. cruentus", "A. hypochondriacus", "A. hypochondriacus v3", "A. hybridus"),
+      nintersects = 80, 
+      keep.order = TRUE, 
+      order.by = "freq",
+      number.angles = 60,
+      sets.x.label = "# of Orthogroups",
+      mainbar.y.label = "Orthogroup Intersections",
+      text.scale = c(
+        1.7, #intersection size title
+        1.5, #intersection size tick labels
+        1.7, #set size title
+        1, #set size tick labels
+        2, #set names
+        1.2 #numbers above bars
+        )
+)
+dev.off()
+
+
+pdf("runs/panama1/plots/orthofinder_upset_plot.pdf", width = 13.5, height = 6)
+upset(ortho_matrix, 
+      sets = c("A. quitensis", "A. caudatus", "A. cruentus", "A. hypochondriacus", "A. hypochondriacus v3", "A. hybridus"),
+      nintersects = 80, 
+      keep.order = TRUE, 
+      order.by = "freq",
+      number.angles = 60,
+      sets.x.label = "# of Orthogroups",
+      mainbar.y.label = "Orthogroup Intersections",
+      text.scale = c(
+        1.8, #intersection size title
+        1.8, #intersection size tick labels
+        1.8, #set size title
+        1.4, #set size tick labels
+        1.8, #set names
+        0 #numbers above bars
+        )
+)
+dev.off()
+
+```
+
+
+Filter orthogroups with gene number variation between hybridus and domesticated species
+```{r}
+# Get df with only orthogroups where all domesticated and hybridus have at least one gene
+ortho_conserved <- orthogroups_filt %>%
+  select(-`A. quitensis`) %>%
+  filter(if_all(starts_with("A."), ~ !is.na(.) & . != ""))
+
+# define columns with gene numbers per species
+ortho_conserved <- ortho_conserved %>%
+  mutate(across(starts_with("A."),
+                ~ lengths(strsplit(.x, ",\\s*")),
+                .names = "{.col} count"))
+
+# define domesticated vs hybridus
+dom_cols  <- c("A. caudatus count",
+               "A. hypochondriacus count",
+               "A. hypochondriacus v3 count",
+               "A. cruentus count")
+
+hyb_col   <- "A. hybridus count"
+
+# filter for orthogroups where there is a difference in gene numbers in all domesticated vs hybridus
+ortho_cnv <- ortho_conserved %>%
+  filter(
+    # Case 1: all domesticated > hybridus
+    if_all(all_of(dom_cols), ~ . > .data[[hyb_col]]) |
+    # Case 2: hybridus > all domesticated
+    if_all(all_of(dom_cols), ~ . < .data[[hyb_col]])
+  )
+
+# Get separate dfs for gene gain and gene loss
+gain <- ortho_cnv %>%
+  filter(if_all(all_of(dom_cols), ~ . > .data[[hyb_col]]))
+loss <- ortho_cnv %>%
+  filter(if_all(all_of(dom_cols), ~ . < .data[[hyb_col]]))
+
+# Create long-format dataframe for genes in gained and lost orthogroups
+dom_species <- c("A. caudatus", 
+                 "A. hypochondriacus", 
+                 "A. hypochondriacus v3", 
+                 "A. cruentus")
+
+gained_genes <- gain %>%
+  select(Orthogroup, all_of(dom_species)) %>%
+  pivot_longer(cols = all_of(dom_species),
+               names_to = "Assembly",
+               values_to = "Gene") %>%
+  separate_rows(Gene, sep = ", ") %>%
+  filter(Gene != "") %>%
+  mutate(Gene = tolower(Gene))
+write_tsv(gained_genes, "runs/panama1/orthofinder/dom_gained_genes.tsv")
+
+# write list of hybridus genes in 
+lost_genes <- loss %>%
+  select(Orthogroup, `A. hybridus`) %>%
+  separate_rows(`A. hybridus`, sep = ", ") %>%
+  filter(`A. hybridus` != "") %>%
+  rename(Gene = `A. hybridus`) %>%
+  mutate(Gene = tolower(Gene))
+write_tsv(lost_genes, "runs/panama1/orthofinder/dom_lost_genes.tsv")
+
+
+
+
+```
+
+
+Read in and plot Mercator4 enrichment analysis results for genes lost
+```{r}
+setwd("/Users/ellaludwig/hpc_mount/arc/")
+
+lost_enrich <- read.delim("runs/panama1/orthofinder/enrichment/genes_lost_Mercator_bin_enrichment.tsv", check.names = FALSE)
+
+# Select and rename columns for convenience
+lost_enrich_plot <- lost_enrich %>%
+  select(Category = `Context of Protein Function`, 
+         GeneCount = `#Genes of Interest IN MapMan4 category`, 
+         Enrichment = `Enrichment Factor`, 
+         FDR = `FDR-adjusted p-value`) %>%
+  filter(!Category %in% c("not assigned.not annotated",  "not assigned")) %>%
+  mutate(FDR = if_else(FDR == 0, .Machine$double.xmin, FDR)
+  )
+
+
+lost_enrich_plot <- lost_enrich_plot %>%
+  #mutate(Category = fct_reorder(Category, GeneCount, .desc = TRUE) %>%
+  mutate(
+    Level = str_count(Category, "\\.") + 1   # how specific it is
+  ) %>%
+  group_by(GeneCount) %>%
+  # Identify which categories are prefixes of more specific categories
+  mutate(
+    Is_prefix = map_lgl(Category, function(cat) {
+      any(
+        Category != cat &               # not itself
+          startsWith(Category, paste0(cat, "."))  # cat is a prefix
+      )
+    })
+  ) %>%
+  # Remove the broad categories that are prefixes of others
+  filter(!Is_prefix) %>%
+  ungroup() %>%
+  select(-Level, -Is_prefix) 
+
+# horizontal barplot
+ggplot(lost_enrich_plot, aes(x = Category, y = GeneCount, fill = FDR)) +
+  geom_col() +
+  geom_text(aes(label = Category, y = GeneCount + 0.5), hjust = 0, size = 4) +
+  coord_flip(clip = "off") + 
+  scale_y_continuous(expand = c(0,0)) +
+  scale_fill_viridis_c(option = "mako", name = "FDR-adjusted\np-value", trans = "log10") +
+  labs(
+    x = "Functional Category",
+    y = "Number of Genes"
+  ) +
+  theme_minimal() +
+  theme(
+    axis.text.y = element_blank(),
+    axis.ticks.y = element_blank(),
+    axis.title.y = element_text(size = 20, margin = margin(r = 1)),
+    axis.title.x = element_text(size = 20),
+    axis.text.x = element_text(size = 18),
+    legend.position = c(1.10, 0.5),
+    legend.title = element_text(size = 16),
+    legend.text = element_text(size = 14),
+    panel.grid.major.y = element_blank(),
+    plot.margin = margin(5.5, 200, 5.5, 5.5)  # extra space for right labels
+  )
+
+ggsave("runs/panama1/plots/lost_enriched_genes.pdf", width = 16, height = 14)
+ggsave("runs/panama1/plots/lost_enriched_genes.png", width = 16, height = 14, dpi = 600)
+
+
+
+# plot using only the highest level category from mapman
+lost_highest_level_plot <- lost_enrich_plot %>%
+  mutate(TopCategory = str_split_fixed(Category, "\\.", 2)[,1]) %>%
+  group_by(TopCategory) %>%
+  slice_max(GeneCount, n = 1) %>%
+  ungroup()
+
+lost_highest_level_plot <- lost_enrich_plot %>%
+  mutate(
+    TopCategory = str_split_fixed(Category, "\\.", 2)[,1],
+    CatLength   = nchar(as.character(Category))
+  ) %>%
+  filter(!str_starts(TopCategory, "not assigned")) %>%
+  filter(!str_starts(TopCategory, "Uncharacterised context")) %>%
+  #filter(FDR < .001) %>%
+  group_by(TopCategory) %>%
+  arrange(desc(GeneCount), CatLength) %>%   
+  slice(1) %>%                            
+  ungroup() %>%
+  select(-CatLength)
+
+lost_highest_level_plot <- lost_highest_level_plot %>%
+  mutate(
+    TopCategory = fct_reorder(TopCategory, GeneCount, .desc = TRUE)
+  )
+
+#lost_highest_level_plot <- lost_highest_level_plot %>% mutate(logFDR = -log10(FDR))
+
+# horizontal barplot
+ggplot(lost_highest_level_plot, aes(x = TopCategory, y = GeneCount, fill = FDR)) +
+  geom_col() +
+  geom_text(aes(label = TopCategory, y = GeneCount + 0.5), hjust = 0, size = 4) +
+  coord_flip(clip = "off") + 
+  scale_y_continuous(expand = c(0,0)) +
+  scale_fill_viridis_c(option = "mako", name = "FDR-adjusted\np-value",labels = scales::label_scientific()) +
+  labs(
+    x = "Functional Category",
+    y = "Number of Genes"
+  ) +
+  theme_minimal() +
+  theme(
+    axis.text.y = element_blank(),
+    axis.ticks.y = element_blank(),
+    axis.title.y = element_text(size = 16, margin = margin(r = 1)),
+    axis.title.x = element_text(size = 16),
+    axis.text.x = element_text(size = 14),
+    legend.position = c(1.15, 0.5),
+    legend.title = element_text(size = 12),
+    legend.text = element_text(size = 10),
+    panel.grid.major.y = element_blank(),
+    plot.margin = margin(5.5, 110, 5.5, 5.5)  # extra space for right labels
+  )
+ggsave("runs/panama1/plots/lost_enriched_genes_top_cat.pdf", width = 6.5, height = 5)
+ggsave("runs/panama1/plots/lost_enriched_genes_top_cat.png", width = 6.5, height = 5, dpi = 600)
+
+
+
+
+
+
+
+```
+
+
+Read in and plot Mercator4 enrichment analysis results for genes gained
+```{r}
+setwd("/Users/ellaludwig/hpc_mount/arc/")
+#setwd("/Users/ellaludwig/Downloads/")
+
+
+gained_enrich <- read.delim("runs/panama1/orthofinder/enrichment/genes_gained_Mercator_bin_enrichment.tsv", check.names = FALSE)
+
+
+# Select and rename columns for convenience
+gained_enrich_plot <- gained_enrich %>%
+  select(Category = `Context of Protein Function`, 
+         GeneCount = `#Genes of Interest IN MapMan4 category`, 
+         Enrichment = `Enrichment Factor`, 
+         FDR = `FDR-adjusted p-value`) %>%
+  filter(!Category %in% c("not assigned.not annotated",  "not assigned"))%>%
+  mutate(FDR = if_else(FDR == 0, .Machine$double.xmin, FDR))
+
+
+gained_enrich_plot <- gained_enrich_plot %>%
+  #mutate(Category = fct_reorder(Category, GeneCount, .desc = TRUE)) %>%
+  filter(!str_starts(Category, "not assigned")) %>%
+  mutate(
+    Level = str_count(Category, "\\.") + 1   # how specific it is
+  ) %>%
+  group_by(GeneCount) %>%
+  # Identify which categories are prefixes of more specific categories
+  mutate(
+    Is_prefix = map_lgl(Category, function(cat) {
+      any(
+        Category != cat &               # not itself
+          startsWith(Category, paste0(cat, "."))  # cat is a prefix
+      )
+    })
+  ) %>%
+  # Remove the broad categories that are prefixes of others
+  filter(!Is_prefix) %>%
+  ungroup() %>%
+  select(-Level, -Is_prefix) 
+
+# horizontal barplot
+ggplot(gained_enrich_plot, aes(x = Category, y = GeneCount, fill = FDR)) +
+  geom_col() +
+  geom_text(aes(label = Category, y = GeneCount + 0.5), hjust = 0, size = 4) +
+  coord_flip(clip = "off") + 
+  scale_y_continuous(expand = c(0,0)) +
+  scale_fill_viridis_c(option = "mako", name = "FDR-adjusted\np-value", trans = "log10") +
+  labs(
+    x = "Functional Category",
+    y = "Number of Genes"
+  ) +
+  theme_minimal() +
+  theme(
+    axis.text.y = element_blank(),
+    axis.ticks.y = element_blank(),
+    axis.title.y = element_text(size = 20, margin = margin(r = 1)),
+    axis.title.x = element_text(size = 20),
+    axis.text.x = element_text(size = 18),
+    legend.position = c(1.2, 0.5),
+    legend.title = element_text(size = 16),
+    legend.text = element_text(size = 14),
+    panel.grid.major.y = element_blank(),
+    plot.margin = margin(5.5, 350, 5.5, 5.5)  # extra space for right labels
+  )
+
+ggsave("runs/panama1/plots/gained_enriched_genes.pdf", width = 20, height = 7)
+ggsave("runs/panama1/plots/gained_enriched_genes.png", width = 20, height = 7, dpi = 600)
+
+
+
+# plot using only the highest level category from mapman
+gained_highest_level_plot <- gained_enrich_plot %>%
+  mutate(TopCategory = str_split_fixed(Category, "\\.", 2)[,1]) %>%
+  group_by(TopCategory) %>%
+  slice_max(GeneCount, n = 1) %>%
+  ungroup()
+
+gained_highest_level_plot <- gained_enrich_plot %>%
+  mutate(
+    TopCategory = str_split_fixed(Category, "\\.", 2)[,1],
+    CatLength   = nchar(as.character(Category))
+  ) %>%
+  filter(!str_starts(TopCategory, "not assigned")) %>%
+  filter(!str_starts(TopCategory, "Uncharacterised context")) %>%
+  #filter(FDR < .001) %>%
+  group_by(TopCategory) %>%
+  arrange(desc(GeneCount), CatLength) %>%   
+  slice(1) %>%                            
+  ungroup() %>%
+  select(-CatLength)
+
+
+gained_highest_level_plot <- gained_highest_level_plot %>%
+  mutate(
+    TopCategory = fct_reorder(TopCategory, GeneCount, .desc = TRUE)
+  )
+
+# horizontal barplot
+ggplot(gained_highest_level_plot, aes(x = TopCategory, y = GeneCount, fill = FDR)) +
+  geom_col() +
+  geom_text(aes(label = TopCategory, y = GeneCount + 0.5), hjust = 0, size = 4) +
+  coord_flip(clip = "off") + 
+  scale_y_continuous(expand = c(0,0)) +
+  scale_fill_viridis_c(option = "mako", name = "FDR-adjusted\np-value",labels = scales::label_scientific()) +
+  labs(
+    x = "Functional Category",
+    y = "Number of Genes"
+  ) +
+  theme_minimal() +
+  theme(
+    axis.text.y = element_blank(),
+    axis.ticks.y = element_blank(),
+    axis.title.y = element_text(size = 16, margin = margin(r = 1)),
+    axis.title.x = element_text(size = 16),
+    axis.text.x = element_text(size = 14),
+    legend.position = c(1.15, 0.5),
+    legend.title = element_text(size = 12),
+    legend.text = element_text(size = 10),
+    panel.grid.major.y = element_blank(),
+    plot.margin = margin(5.5, 110, 5.5, 5.5)  # extra space for right labels
+  )
+ggsave("runs/panama1/plots/gained_enriched_genes_top_cat.pdf", width = 6.5, height = 4)
+ggsave("runs/panama1/plots/gained_enriched_genes_top_cat.png", width = 6.5, height = 4, dpi = 600)
+
+```
+
+
+Filter orthogroups in wild species
+```{r}
+
+
+# Get the orthogroup names of those only present in hybridus (may also be present in quitensis)
+wild_orthos <- ortho_matrix %>%
+  filter(
+    `A. caudatus` == 0,
+    `A. hypochondriacus` == 0,
+    `A. hypochondriacus v3` == 0,
+    `A. cruentus` == 0,
+    (`A. hybridus` == 1)
+  ) %>%
+  rownames()
+
+wild_orthos <- as.data.frame(wild_orthos)
+wild_orthos$wild_orthos <- tolower(wild_orthos$wild_orthos)
+write_tsv(wild_orthos, "runs/panama1/orthofinder/hybridus_only_orthos.tsv")
+
+# Use wild_orthos to filter orthogroups and keep only unique to wild 
+wild_orthos$wild_orthos <- toupper(wild_orthos$wild_orthos)
+wild_genes <- orthogroups_filt %>%
+  filter(Orthogroup %in% wild_orthos$wild_orthos)
+
+# Create long-format dataframe for A. hybridus
+hybridus_genes <- wild_genes %>%
+  select(Orthogroup, `A. hybridus`) %>%
+  separate_rows(`A. hybridus`, sep = ", ") %>%
+  filter(`A. hybridus` != "") %>%
+  rename(Gene = `A. hybridus`) %>%
+  mutate(Gene = tolower(Gene))
+write_tsv(hybridus_genes, "runs/panama1/orthofinder/hybridus_only_genes.tsv")
+
+
+
+# Get the orthogroup names of all present in hybridus (may also be present in others)
+wild_orthos_all <- ortho_matrix %>%
+  filter(
+    (`A. hybridus` == 1)
+  ) %>%
+  rownames()
+
+wild_orthos_all <- as.data.frame(wild_orthos_all)
+wild_orthos_all$wild_orthos_all <- tolower(wild_orthos_all$wild_orthos_all)
+write_tsv(wild_orthos_all, "runs/panama1/orthofinder/hybridus_all_orthos.tsv")
+
+# Use wild_orthos to filter orthogroups and keep only unique to wild 
+wild_orthos_all$wild_orthos_all <- toupper(wild_orthos_all$wild_orthos_all)
+wild_genes_all <- orthogroups_filt %>%
+  filter(Orthogroup %in% wild_orthos_all$wild_orthos_all)
+
+# Create long-format dataframe for A. hybridus
+hybridus_genes_all <- wild_genes_all %>%
+  select(Orthogroup, `A. hybridus`) %>%
+  separate_rows(`A. hybridus`, sep = ", ") %>%
+  filter(`A. hybridus` != "") %>%
+  rename(Gene = `A. hybridus`) %>%
+  mutate(Gene = tolower(Gene))
+write_tsv(hybridus_genes_all, "runs/panama1/orthofinder/hybridus_all_genes.tsv")
+
+```
+
+
+Filter orthogroups in domesticated species
+```{r}
+
+
+# Get the orthogroup names of those only present in domesticated (may also be present in quitensis)
+dom_orthos <- ortho_matrix %>%
+  filter(
+    `A. caudatus` == 1,
+    `A. hypochondriacus` == 1,
+    `A. hypochondriacus v3` == 1,
+    `A. cruentus` == 1,
+    `A. hybridus` == 0
+  ) %>%
+  rownames()
+
+dom_orthos <- as.data.frame(dom_orthos)
+dom_orthos$dom_orthos <- tolower(dom_orthos$dom_orthos)
+write_tsv(dom_orthos, "runs/panama1/orthofinder/dom_only_orthos.tsv")
+
+# Use dom_orthos to filter orthogroups and keep only unique to domesticated 
+dom_orthos$dom_orthos <- toupper(dom_orthos$dom_orthos)
+dom_genes <- orthogroups_filt %>%
+  filter(Orthogroup %in% dom_orthos$dom_orthos)
+
+# Create long-format dataframe for domesticated genes
+dom_species <- c("A. caudatus", 
+                       "A. hypochondriacus", 
+                       "A. hypochondriacus v3", 
+                       "A. cruentus")
+dom_genes <- dom_genes %>%
+  select(Orthogroup, all_of(dom_species)) %>%
+  pivot_longer(cols = all_of(dom_species),
+               names_to = "Species",
+               values_to = "Gene") %>%
+  separate_rows(Gene, sep = ", ") %>%
+  filter(Gene != "") %>%
+  mutate(Gene = tolower(Gene))
+write_tsv(dom_genes, "runs/panama1/orthofinder/dom_only_genes.tsv")
+
+
+# Get the orthogroup names of all present in domesticated (may also be present in wild)
+dom_orthos_all <- ortho_matrix %>%
+  filter(
+    `A. caudatus` == 1 |
+    `A. hypochondriacus` == 1 |
+    `A. hypochondriacus v3` == 1 |
+    `A. cruentus` == 1) %>%
+  select(all_of(dom_species)) %>%
+  rownames()
+
+dom_orthos_all <- as.data.frame(dom_orthos_all)
+dom_orthos_all$dom_orthos_all <- tolower(dom_orthos_all$dom_orthos_all)
+write_tsv(dom_orthos_all, "runs/panama1/orthofinder/dom_all_orthos.tsv")
+
+# Use dom_orthos to filter orthogroups and keep only unique to domesticated 
+dom_orthos_all$dom_orthos_all <- toupper(dom_orthos_all$dom_orthos_all)
+dom_genes_all <- orthogroups_filt %>%
+  filter(Orthogroup %in% dom_orthos_all$dom_orthos_all) %>%
+  select(Orthogroup, all_of(dom_species)) 
+
+# Create long-format dataframe
+# Identify all species columns (everything except Orthogroup)
+species_cols <- setdiff(names(dom_genes_all), "Orthogroup")
+
+# Separate genes in all species columns
+dom_genes_separated <- dom_genes_all %>%
+  separate_rows(`A. caudatus`, sep = ",\\s*") %>%
+  separate_rows(`A. hypochondriacus`, sep = ",\\s*") %>%
+  separate_rows(`A. hypochondriacus v3`, sep = ",\\s*") %>%
+  separate_rows(`A. cruentus`, sep = ",\\s*")
+write_tsv(dom_genes_separated, "runs/panama1/orthofinder/dom_all_genes.tsv")
+# long format
+dom_genes_long <- dom_genes_all %>%
+  select(Orthogroup, all_of(dom_species)) %>%
+  pivot_longer(cols = all_of(dom_species),
+               names_to = "Species",
+               values_to = "Gene") %>%
+  separate_rows(Gene, sep = ", ") %>%
+  filter(Gene != "") %>%
+  mutate(Gene = tolower(Gene))
+write_tsv(dom_genes_long, "runs/panama1/orthofinder/dom_all_genes_long.tsv")
+
+
+```
+
+
+Read in Mercator4 enrichment analysis results for wild-specific genes
+```{r}
+setwd("/Users/ellaludwig/hpc_mount/arc/")
+
+wild_enrich <- read.delim("runs/panama1/orthofinder/wild_only_overrepresentation_Mercator_bin_enrichment.tsv", check.names = FALSE)
+
+
+# Select and rename columns for convenience
+wild_enrich_plot <- wild_enrich %>%
+  select(Category = `Context of Protein Function`, 
+         GeneCount = `#Genes of Interest IN MapMan4 category`, 
+         Enrichment = `Enrichment Factor`, 
+         FDR = `FDR-adjusted p-value`) %>%
+  filter(!Category %in% c("not assigned.not annotated",  "not assigned"))
+
+
+wild_enrich_plot <- wild_enrich_plot %>%
+  mutate(
+    Category = fct_reorder(Category, GeneCount, .desc = TRUE)
+  )
+
+# horizontal barplot
+ggplot(wild_enrich_plot, aes(x = Category, y = GeneCount, fill = FDR)) +
+  geom_col() +
+  geom_text(aes(label = Category, y = GeneCount + 0.5), hjust = 0, size = 4) +
+  coord_flip(clip = "off") + 
+  scale_y_continuous(expand = c(0,0)) +
+  scale_fill_viridis_c(option = "mako", name = "FDR-adjusted\np-value", trans = "log10") +
+  labs(
+    x = "Functional Category",
+    y = "Number of Genes"
+  ) +
+  theme_minimal() +
+  theme(
+    axis.text.y = element_blank(),
+    axis.ticks.y = element_blank(),
+    axis.title.y = element_text(size = 20, margin = margin(r = 1)),
+    axis.title.x = element_text(size = 20),
+    axis.text.x = element_text(size = 18),
+    legend.position = c(2.70, 0.5),
+    legend.title = element_text(size = 16),
+    legend.text = element_text(size = 14),
+    panel.grid.major.y = element_blank(),
+    plot.margin = margin(5.5, 650, 5.5, 5.5)  # extra space for right labels
+  )
+
+ggsave("runs/panama1/plots/wild_enriched_genes.pdf", width = 14, height = 8)
+ggsave("runs/panama1/plots/wild_enriched_genes.png", width = 14, height = 8, dpi = 600)
+
+
+
+# plot using only the highest level category from mapman
+wild_highest_level_plot <- wild_enrich_plot %>%
+  mutate(TopCategory = str_split_fixed(Category, "\\.", 2)[,1]) %>%
+  group_by(TopCategory) %>%
+  slice_max(GeneCount, n = 1) %>%
+  ungroup()
+
+wild_highest_level_plot <- wild_enrich_plot %>%
+  mutate(
+    TopCategory = str_split_fixed(Category, "\\.", 2)[,1],
+    CatLength   = nchar(as.character(Category))
+  ) %>%
+  group_by(TopCategory) %>%
+  arrange(desc(GeneCount), CatLength) %>%   
+  slice(1) %>%                            
+  ungroup() %>%
+  select(-CatLength)
+
+wild_highest_level_plot <- wild_highest_level_plot %>%
+  mutate(
+    TopCategory = fct_reorder(TopCategory, GeneCount, .desc = TRUE)
+  )
+
+# horizontal barplot
+ggplot(wild_highest_level_plot, aes(x = TopCategory, y = GeneCount, fill = FDR)) +
+  geom_col() +
+  geom_text(aes(label = TopCategory, y = GeneCount + 0.5), hjust = 0, size = 5) +
+  coord_flip(clip = "off") + 
+  scale_y_continuous(expand = c(0,0)) +
+  scale_fill_viridis_c(option = "mako", name = "FDR-adjusted\np-value", trans = "log10") +
+  labs(
+    x = "Functional Category",
+    y = "Number of Genes"
+  ) +
+  theme_minimal() +
+  theme(
+    axis.text.y = element_blank(),
+    axis.ticks.y = element_blank(),
+    axis.title.y = element_text(size = 16, margin = margin(r = 1)),
+    axis.title.x = element_text(size = 16),
+    axis.text.x = element_text(size = 14),
+    legend.position = c(1.55, 0.5),
+    legend.title = element_text(size = 12),
+    legend.text = element_text(size = 10),
+    panel.grid.major.y = element_blank(),
+    plot.margin = margin(5.5, 200, 5.5, 5.5)  # extra space for right labels
+  )
+
+ggsave("runs/panama1/plots/wild_enriched_genes_top_cat.pdf", width = 7, height = 3.25)
+ggsave("runs/panama1/plots/wild_enriched_genes_top_cat.png", width = 7, height = 3.25, dpi = 600)
+
+```
+
+
+Read in Mercator4 enrichment analysis results for domesticated-specific genes
+```{r}
+setwd("/Users/ellaludwig/hpc_mount/arc/")
+
+
+dom_enrich <- read.delim("runs/panama1/orthofinder/domesticated_only_overrepresentation_Mercator_bin_enrichment.tsv", check.names = FALSE)
+
+
+# Select and rename columns for convenience
+dom_enrich_plot <- dom_enrich %>%
+  select(Category = `Context of Protein Function`, 
+         GeneCount = `#Genes of Interest IN MapMan4 category`, 
+         Enrichment = `Enrichment Factor`, 
+         FDR = `FDR-adjusted p-value`) %>%
+  filter(!Category %in% c("not assigned.not annotated",  "not assigned"))
+
+
+dom_enrich_plot <- dom_enrich_plot %>%
+  #mutate(Category = fct_reorder(Category, GeneCount, .desc = TRUE)) %>%
+  filter(!str_starts(Category, "not assigned")) 
+
+# horizontal barplot
+ggplot(dom_enrich_plot, aes(x = Category, y = GeneCount, fill = FDR)) +
+  geom_col() +
+  geom_text(aes(label = Category, y = GeneCount + 0.5), hjust = 0, size = 4) +
+  coord_flip(clip = "off") + 
+  scale_y_continuous(expand = c(0,0)) +
+  scale_fill_viridis_c(option = "mako", name = "FDR-adjusted\np-value", trans = "log10") +
+  labs(
+    x = "Functional Category",
+    y = "Number of Genes"
+  ) +
+  theme_minimal() +
+  theme(
+    axis.text.y = element_blank(),
+    axis.ticks.y = element_blank(),
+    axis.title.y = element_text(size = 20, margin = margin(r = 1)),
+    axis.title.x = element_text(size = 20),
+    axis.text.x = element_text(size = 18),
+    legend.position = c(1.0, 0.5),
+    legend.title = element_text(size = 16),
+    legend.text = element_text(size = 14),
+    panel.grid.major.y = element_blank(),
+    plot.margin = margin(5.5, 350, 5.5, 5.5)  # extra space for right labels
+  )
+
+ggsave("runs/panama1/plots/dom_enriched_genes.pdf", width = 24, height = 36)
+ggsave("runs/panama1/plots/dom_enriched_genes.png", width = 24, height = 24, dpi = 600)
+
+
+
+# plot using only the highest level category from mapman
+dom_highest_level_plot <- dom_enrich_plot %>%
+  mutate(TopCategory = str_split_fixed(Category, "\\.", 2)[,1]) %>%
+  group_by(TopCategory) %>%
+  slice_max(GeneCount, n = 1) %>%
+  ungroup()
+
+dom_highest_level_plot <- dom_enrich_plot %>%
+  mutate(
+    TopCategory = str_split_fixed(Category, "\\.", 2)[,1],
+    CatLength   = nchar(as.character(Category))
+  ) %>%
+  filter(!str_starts(TopCategory, "not assigned")) %>%
+  filter(FDR < .001) %>%
+  group_by(TopCategory) %>%
+  arrange(desc(GeneCount), CatLength) %>%   
+  slice(1) %>%                            
+  ungroup() %>%
+  select(-CatLength)
+
+
+dom_highest_level_plot <- dom_highest_level_plot %>%
+  mutate(
+    TopCategory = fct_reorder(TopCategory, GeneCount, .desc = TRUE)
+  )
+
+# horizontal barplot
+ggplot(dom_highest_level_plot, aes(x = TopCategory, y = GeneCount, fill = FDR)) +
+  geom_col() +
+  geom_text(aes(label = TopCategory, y = GeneCount + 0.5), hjust = 0, size = 5) +
+  coord_flip(clip = "off") + 
+  scale_y_continuous(expand = c(0,0)) +
+  scale_fill_viridis_c(option = "mako", name = "FDR-adjusted\np-value", trans = "log10") +
+  labs(
+    x = "Functional Category",
+    y = "Number of Genes"
+  ) +
+  theme_minimal() +
+  theme(
+    axis.text.y = element_blank(),
+    axis.ticks.y = element_blank(),
+    axis.title.y = element_text(size = 16, margin = margin(r = 1)),
+    axis.title.x = element_text(size = 16),
+    axis.text.x = element_text(size = 14),
+    legend.position = c(1.2, 0.5),
+    legend.title = element_text(size = 12),
+    legend.text = element_text(size = 10),
+    panel.grid.major.y = element_blank(),
+    plot.margin = margin(5.5, 150, 5.5, 5.5)  # extra space for right labels
+  )
+
+ggsave("runs/panama1/plots/dom_enriched_genes_top_cat_filt.pdf", width = 7, height = 7)
+ggsave("runs/panama1/plots/dom_enriched_genes_top_cat_filt.png", width = 7, height = 7, dpi = 600)
+
+```
+
+
+
+```{r}
+
+hybridus_eggnog <- read.delim("/Users/ellaludwig/hpc_mount/arc/runs/AM01113_assembly/annotate_genes/eggnog-mapper/out.emapper.annotations", comment.char="#")
+
+# Keep only rows with GO terms
+hybridus_eggnog_go <- hybridus_eggnog %>%
+  filter(GOs != "-") %>%
+  separate_rows(GOs, sep=",|;") %>%
+  mutate(GOs = trimws(GOs)) %>%
+  select(query, GOs)
+
+hybridus_orthos_long <- orthogroups %>%
+  select(Orthogroup, `A. hybridus`) %>%
+  separate_rows(`A. hybridus`, sep=",\\s*") %>% # split multiple genes
+  filter(!is.na(`A. hybridus`), `A. hybridus` != "")
+
+hybridus_orthos_go <- hybridus_eggnog_go %>%
+  inner_join(hybridus_orthos_long, 
+             by = c("query" = "A. hybridus")) %>%
+  select(Orthogroup, GOs) %>% 
+  distinct()
+
+
+quitensis_eggnog <- read.delim("/Users/ellaludwig/hpc_mount/arc/runs/AM00359_assembly/annotate_genes/eggnog-mapper/out.emapper.annotations", comment.char="#")
+
+# Keep only rows with GO terms
+quitensis_eggnog_go <- quitensis_eggnog %>%
+  filter(GOs != "-") %>%
+  separate_rows(GOs, sep=",|;") %>%
+  mutate(GOs = trimws(GOs)) %>%
+  select(query, GOs)
+
+quitensis_orthos_long <- orthogroups %>%
+  select(Orthogroup, `A. quitensis`) %>%
+  separate_rows(`A. quitensis`, sep=",\\s*") %>% # split multiple genes
+  filter(!is.na(`A. quitensis`), `A. quitensis` != "")
+
+quitensis_orthos_go <- quitensis_eggnog_go %>%
+  inner_join(quitensis_orthos_long, 
+             by = c("query" = "A. quitensis")) %>%
+  select(Orthogroup, GOs) %>% 
+  distinct()
+
+merged_orthos_go <- full_join(hybridus_orthos_go, quitensis_orthos_go, by = c("Orthogroup", "GOs"))
+
+gene_universe <- unique(merged_orthos_go$Orthogroup)
+genes_of_interest <- unique(wild_orthos$wild_orthos)
+
+#gene2go <- split(eggnog_go$GOs, eggnog_go$query)
+
+#library(clusterProfiler)
+
+ego <- enricher(
+  gene = genes_of_interest,
+  TERM2GENE = data.frame(GO=merged_orthos_go$GOs, Gene=merged_orthos_go$Orthogroup),
+  universe = gene_universe
+)
+
+
+head(ego)  
+
+
+
+barplot(ego, showCategory = 20) 
+dotplot(ego, showCategory = 20)
+
+enriched_gos <- as.data.frame(ego@result[["ID"]])
+write_tsv(enriched_gos, "runs/panama1/orthofinder/enriched_go_terms.tsv")
+
+
+```
+
+
+
+

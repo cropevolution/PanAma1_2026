@@ -1,0 +1,215 @@
+---
+title: "NLR"
+author: "eludwig2"
+date: "`r Sys.Date()`"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+rm(list = ls(all.names = TRUE)) 
+gc() 
+
+library(tidyverse)
+library(gggenomes)
+
+setwd("/Users/ellaludwig/hpc_mount/arc/")
+
+```
+
+
+Barplot of NLR gene counts per assembly (using predictions from NLRTracker)
+```{r}
+
+# read in data
+nlr_counts <- read.delim("runs/panama1/nlrtracker/nlr_counts.tsv", check.names = FALSE)
+
+lookup <- tibble::tribble(
+  ~accession, ~species, ~assembly_name,
+  "AM00359", "A. quitensis", "A. quitensis",
+  "AM00588", "A. caudatus", "A. caudatus",
+  "AM01080", "A. hypochondriacus", "A. hypochondriacus",
+  "AM01113", "A. hybridus", "A. hybridus",
+  "AM01297", "A. cruentus", "A. cruentus",
+  "hypov3",  "A. hypochondriacus", "A. hypochondriacus v3"
+)
+
+nlr_counts <- nlr_counts %>%
+  left_join(lookup, by = "accession") %>%
+  select(assembly_name, species, nlr_genes) %>%
+  mutate(assembly_name = factor(assembly_name, levels = c("A. hybridus", "A. hypochondriacus v3", "A. hypochondriacus", "A. cruentus", "A. caudatus", "A. quitensis"))
+)
+
+
+nlr_barplot <- ggplot(nlr_counts, aes(x = assembly_name, y = nlr_genes, fill = species)) +
+  geom_col(width = 0.7) + 
+  geom_text(aes(label = nlr_genes), vjust = -0.5, size = 6) + 
+  labs(y = "# of NLR genes", x = NULL) +
+  theme_minimal() +
+  theme(
+    axis.text.x = element_text(angle = 65, hjust = 1.05, vjust = 1.05, size = 24, face = "italic"), 
+    axis.text.y = element_text(size = 24), 
+    axis.title.y = element_text(size = 28), 
+    legend.position = "none",
+    plot.margin = margin(t = 10, r = 10, b = 10, l = 20)) +
+  scale_fill_manual(values = c("#4ECE9C", "#BA9AEA", "#B53B3B","#3875AB", "#EAAC29")) +
+  coord_cartesian(ylim = c(0, 220))
+nlr_barplot
+
+ggsave("runs/panama1/plots/nlr_counts.pdf", plot = nlr_barplot, width = 6, height = 8)
+
+
+```
+
+
+
+Plot NLR gene clusters
+```{r}
+setwd("/Users/ellaludwig/hpc_mount/arc")
+
+# Let's use some of the bundled example data here
+data(package="gggenomes")
+
+p <- gggenomes(
+  genes=emale_genes,  # a gene track, added as first feat track
+  seqs=emale_seqs,    # a seq track
+  feats=list(emale_tirs, emale_ngaros),  # multiple feat tracks
+  links=emale_ava     # a link track
+)
+
+# inspect the tracks of the plot
+p %>% track_info
+
+# plot all tracks
+p +
+#  geom_link() +  # the first link track
+  geom_gene() +  # the first feat track filtered for geneish feats: CDS, mRNA, ..
+  geom_feat() +  # the first feat track not named "genes", here emale_tirs
+  # use an extra feat track by name
+  geom_feat(data=feats(emale_ngaros), color="plum3")
+```
+
+
+```{r}
+seqs <- read_seqs(list.files(
+  "../scratch/nlr",
+  pattern = "prefixed.fa$",
+  recursive = TRUE,
+  full.names = TRUE
+))
+
+seqs <- seqs %>%
+  mutate(
+    bin_id = sub("_chr.*", "", seq_id)
+  )
+
+genes <- read_feats(list.files(
+  "../scratch/nlr",
+  pattern = "prefixed.gff3$",
+  recursive = TRUE,
+  full.names = TRUE
+))
+
+
+links <- read_links(list.files(
+  "runs/panama1/nlrtracker/alignments",
+  pattern = "\\.paf$",
+  full.names = TRUE
+))
+
+seqs_chr7 <- seqs %>%
+  filter(grepl("_chr_7$", seq_id))
+seqs_chr7 <- seqs_chr7 %>%
+  mutate(seq_id = factor(seq_id,
+                         levels = c("AM01113_chr_7",
+                                    "hypov3_chr_7",
+                                    "AM01080_chr_7",
+                                    "AM01297_chr_7",
+                                    "AM00588_chr_7",
+                                    "AM00359_chr_7"
+                                    )))
+
+genes_chr7 <- genes %>%
+  filter(seq_id %in% seqs_chr7$seq_id)
+
+links_chr7 <- links %>%
+  filter(seq_id %in% seqs_chr7$seq_id & seq_id2 %in% seqs_chr7$seq_id)
+
+links_chr7 <- links_chr7 %>%
+  mutate(
+    seq_low  = pmin(seq_id, seq_id2),
+    seq_high = pmax(seq_id, seq_id2)
+  )
+
+# Create gggenomes object and synchronize sequences
+p_chr7 <- gggenomes(
+  genes = genes_chr7,
+  seqs  = seqs_chr7,
+  links = links_chr7
+) |> 
+  sync()  # synchronize genome orientations based on links
+
+# Plot
+p_chr7 +
+  geom_seq(size = 1) +
+  geom_gene() +
+  geom_link(alpha = 0.25)
+
+
+```
+
+
+```{r}
+p_chr7
+
+
+
+
+
+data(package="gggenomes")
+
+gggenomes(
+  genes = emale_genes, seqs = emale_seqs, links = emale_ava,
+  feats = list(emale_tirs, ngaros=emale_ngaros, gc=emale_gc)) |> 
+  add_sublinks(emale_prot_ava) |>
+  sync() + # synchronize genome directions based on links
+  geom_feat(position="identity", size=6) +
+  geom_seq() +
+  geom_link(data=links(2)) +
+  geom_bin_label() +
+  geom_gene(aes(fill=name)) +
+  geom_gene_tag(aes(label=name), nudge_y=0.1, check_overlap = TRUE) +
+  geom_feat(data=feats(ngaros), alpha=.3, size=10, position="identity") +
+  geom_feat_note(aes(label="Ngaro-transposon"), data=feats(ngaros),
+      nudge_y=.1, vjust=0) +
+  geom_wiggle(aes(z=score, linetype="GC-content"), feats(gc),
+      fill="lavenderblush4", position=position_nudge(y=-.2), height = .2) +
+  scale_fill_brewer("Genes", palette="Dark2", na.value="cornsilk3")
+
+
+
+
+p <- gggenomes(
+  seqs = seqs,
+  genes = genes,
+  links = links
+)
+
+p <- p |> sync()
+
+
+
+p +
+  geom_link(alpha = 0.25) +
+  geom_seq(size = 3) +
+  geom_gene()
+
+
+p_zoom +
+  geom_link(aes(color = after_stat(identity)), alpha = 0.3) +
+  geom_seq(size = 4) +
+  geom_gene(aes(fill = strand), size = 3) +
+  theme_clean()
+
+```
+

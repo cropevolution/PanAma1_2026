@@ -1,0 +1,253 @@
+---
+title: "nlr_genes"
+author: "eludwig2"
+date: "`r Sys.Date()`"
+output: html_document
+---
+---
+title: "plot_SVs"
+author: "eludwig2"
+date: "`r Sys.Date()`"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+
+rm(list = ls(all.names = TRUE)) #will clear all objects includes hidden objects.
+gc() #free up memrory and report the memory usage.
+
+library(tidyverse)
+library(karyoploteR)
+library(rtracklayer)
+
+
+setwd("/Users/ellaludwig/hpc_mount/arc/")
+```
+
+
+
+```{r}
+# Genome (chrom sizes)
+
+accession <- "AM00359"
+fai_file <- paste0("runs/", accession, "_assembly/annotate_repeats/", accession, "_softmasked.fa.fai")
+genes_file <- paste0("runs/panama1/nlrtracker/", accession, "/", accession, "_nlr_extracted.bed")
+
+# Read fai
+fai <- read.table(fai_file,
+  sep = "\t",
+  stringsAsFactors = FALSE
+)
+colnames(fai) <- c("seqnames", "seqlength", "offset", "linebases", "linewidth")
+
+# Convert to GRanges
+genome <- GRanges(
+  seqnames = fai$seqnames,
+  ranges   = IRanges(start = 1, end = fai$seqlength)
+)
+# assign which scaffolds from assembly to plot
+chromosomes <- paste0("chr_", 1:16)
+
+# Genes of interest
+genes <- import(genes_file)
+
+pp <- getDefaultPlotParams(plot.type=2)
+pp$data1outmargin <- 100
+pp$data2outmargin <- 100
+pp$topmargin <- 450
+kp <- plotKaryotype(genome = genome, chromosomes = chromosomes, plot.type=2, plot.params = pp)
+kpAddMainTitle(kp, accession)
+kpPlotRegions(kp, data=genes[strand(genes)=="+"], col="blue")
+kpPlotRegions(kp, data=genes[strand(genes)=="-"],col="darkorange", data.panel=2)
+
+pdf(paste0("runs/panama1/plots/nlr_genes_", accession, ".pdf"), width=10, height=6)
+pp <- getDefaultPlotParams(plot.type=2)
+pp$data1outmargin <- 100
+pp$data2outmargin <- 100
+pp$topmargin <- 450
+kp <- plotKaryotype(genome = genome, chromosomes = chromosomes, plot.type=2, plot.params = pp)
+kpAddMainTitle(kp, accession)
+kpPlotRegions(kp, data=genes[strand(genes)=="+"], col="blue")
+kpPlotRegions(kp, data=genes[strand(genes)=="-"],col="darkorange", data.panel=2)
+dev.off()
+
+pp <- getDefaultPlotParams(plot.type=2)
+pp$topmargin <- 450
+kp <- plotKaryotype(genome = genome, chromosomes = chromosomes, plot.type=2, plot.params = pp)
+kpAddMainTitle(kp, accession)
+kpPlotRegions(kp, data=genes, col="blue")
+
+pdf(paste0("runs/panama1/plots/nlr_genes_singlestrand_", accession, ".pdf"), width=10, height=6)
+pp <- getDefaultPlotParams(plot.type=2)
+pp$topmargin <- 450
+kp <- plotKaryotype(genome = genome, chromosomes = chromosomes, plot.type=2, plot.params = pp)
+kpAddMainTitle(kp, accession)
+kpPlotRegions(kp, data=genes, col="blue")
+dev.off()
+
+
+```
+
+```{r}
+# Genome (chrom sizes)
+
+accession <- "hypov3"
+fai_file <- paste0("/Users/ellaludwig/hpc_mount/projects_ag-stetter/reference_genomes/Ahypochondriacus/v3/Ahypochondriacus_v3.softmasked.fasta.fai")
+genes_file <- paste0("runs/panama1/nlrtracker/", accession, "/", accession, "_nlr_extracted.bed")
+
+# Read fai
+fai <- read.table(fai_file,
+  sep = "\t",
+  stringsAsFactors = FALSE
+)
+colnames(fai) <- c("seqnames", "seqlength", "offset", "linebases", "linewidth")
+
+# Convert to GRanges
+genome <- GRanges(
+  seqnames = fai$seqnames,
+  ranges   = IRanges(start = 1, end = fai$seqlength)
+)
+# assign which scaffolds from assembly to plot
+chromosomes <- paste0("chr_", 1:16)
+
+# Genes of interest
+genes <- import(genes_file)
+
+pp <- getDefaultPlotParams(plot.type=2)
+pp$data1outmargin <- 100
+pp$data2outmargin <- 100
+pp$topmargin <- 450
+kp <- plotKaryotype(genome = genome, chromosomes = chromosomes, plot.type=2, plot.params = pp)
+kpAddMainTitle(kp, accession)
+kpPlotRegions(kp, data=genes[strand(genes)=="+"], col="blue")
+kpPlotRegions(kp, data=genes[strand(genes)=="-"],col="darkorange", data.panel=2)
+
+pdf(paste0("runs/panama1/plots/nlr_genes_", accession, ".pdf"), width=10, height=6)
+pp <- getDefaultPlotParams(plot.type=2)
+pp$data1outmargin <- 100
+pp$data2outmargin <- 100
+pp$topmargin <- 450
+kp <- plotKaryotype(genome = genome, chromosomes = chromosomes, plot.type=2, plot.params = pp)
+kpAddMainTitle(kp, accession)
+kpPlotRegions(kp, data=genes[strand(genes)=="+"], col="blue")
+kpPlotRegions(kp, data=genes[strand(genes)=="-"],col="darkorange", data.panel=2)
+dev.off()
+
+pp <- getDefaultPlotParams(plot.type=2)
+pp$topmargin <- 450
+kp <- plotKaryotype(genome = genome, chromosomes = chromosomes, plot.type=2, plot.params = pp)
+kpAddMainTitle(kp, accession)
+kpPlotRegions(kp, data=genes, col="blue")
+
+pdf(paste0("runs/panama1/plots/nlr_genes_singlestrand_", accession, ".pdf"), width=10, height=6)
+pp <- getDefaultPlotParams(plot.type=2)
+pp$topmargin <- 450
+kp <- plotKaryotype(genome = genome, chromosomes = chromosomes, plot.type=2, plot.params = pp)
+kpAddMainTitle(kp, accession)
+kpPlotRegions(kp, data=genes, col="blue")
+dev.off()
+
+```
+
+
+
+```{r}
+
+files <- c(
+  "runs/panama1/nlrtracker/AM01113/AM01113_NLR_ortho.lst",
+  "runs/panama1/nlrtracker/hypov3/hypov3_NLR_ortho.lst",
+  "runs/panama1/nlrtracker/AM01080/AM01080_NLR_ortho.lst",
+  "runs/panama1/nlrtracker/AM01297/AM01297_NLR_ortho.lst",
+  "runs/panama1/nlrtracker/AM00588/AM00588_NLR_ortho.lst"
+)
+
+# Get the max number of rows
+max_rows <- max(map_int(hog_list, nrow))
+
+# Pad each tibble with NAs
+hog_list_padded <- map(hog_list, ~ {
+  n_missing <- max_rows - nrow(.x)
+  if (n_missing > 0) {
+    # Add rows of NA
+    .x <- bind_rows(.x, tibble(!!colnames(.x) := rep(NA, n_missing)))
+  }
+  .x
+})
+
+# Bind columns
+merged <- bind_cols(hog_list_padded)
+
+# 1. Gather all HOGs into a long format
+hog_long <- merged %>%
+  pivot_longer(
+    cols = everything(),
+    names_to = "Accession",
+    values_to = "HOG"
+  ) %>%
+  filter(!is.na(HOG))  # remove NAs
+
+# 2. Make a presence/absence matrix
+hog_matrix <- hog_long %>%
+  mutate(present = 1) %>%  # presence = 1
+  pivot_wider(
+    names_from = "Accession",
+    values_from = "present",
+    values_fill = 0  # absence = 0
+  )
+
+# Optional: reorder columns if you want HOG first
+hog_matrix <- hog_matrix %>% select(HOG, everything())
+
+
+colSums(hog_matrix[, 2:6])
+
+sum(
+  hog_matrix$AM01113_NLR_ortho == 1 &
+  rowSums(hog_matrix[, 3:6]) == 0  # sum across other accessions
+)
+
+sum(
+  hog_matrix$AM01113_NLR_ortho == 0 &
+  rowSums(hog_matrix[, 3:6]) == 4  # sum across other accessions
+)
+
+sum(
+  rowSums(hog_matrix[, 3:6]) == 5  # 4 = number of other accessions
+)
+
+sum(
+  hog_matrix$AM01113_NLR_ortho == 1 &
+  hog_matrix$AM01080_NLR_ortho == 0 
+)
+
+sum(
+  hog_matrix$AM01113_NLR_ortho == 0 &
+  hog_matrix$AM01080_NLR_ortho == 1 
+)
+
+sum(
+  hog_matrix$AM01113_NLR_ortho == 1 &
+  hog_matrix$AM01297_NLR_ortho == 0 
+)
+
+sum(
+  hog_matrix$AM01113_NLR_ortho == 0 &
+  hog_matrix$AM01297_NLR_ortho == 1 
+)
+
+sum(
+  hog_matrix$AM01113_NLR_ortho == 1 &
+  hog_matrix$AM00588_NLR_ortho == 0 
+)
+
+sum(
+  hog_matrix$AM01113_NLR_ortho == 1 &
+  hog_matrix$AM00588_NLR_ortho == 0 
+)
+
+# Write output
+write_tsv(merged, "runs/panama1/nlrtracker/combined_nlr_hog.tsv")
+
+```
+

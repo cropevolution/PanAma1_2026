@@ -1,0 +1,163 @@
+---
+title: "plot_map"
+author: "eludwig2"
+date: "`r Sys.Date()`"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+
+library(tidyverse)
+library(maps)
+library(ggplot2)
+library(ggpattern)
+library(RColorBrewer)
+library(reshape2)
+
+setwd("/Users/ellaludwig/hpc_mount/arc/")
+
+```
+
+Plot origins of 88 grain amaranth accessions from PopAmaranth paper (Gonçalves-Dias and Stetter 2021)
+with 5 assembled in this paper (Ludwig et al. 2026) highlighted
+```{r}
+
+
+
+setwd("/Users/ellaludwig/hpc_mount/arc/")
+
+
+# read positional information
+origins <- read_tsv(file = "runs/panama1/map/samples_AGDB_withcoordinates.txt", show_col_types = F)
+origins <- origins %>%
+  mutate(accession = gsub(" ", "", accession_number))
+
+
+paper_accessions <- c("PI642741",
+                          "PI643058",
+                          "PI511754",
+                          "PI643036",
+                          "PI490466")
+                          
+
+origins <- origins %>%
+  rename(Species = species) %>%
+  mutate(
+    Species = recode(
+      Species,
+      caudatus = "A. caudatus",
+      cruentus = "A. cruentus",
+      hybridus = "A. hybridus",
+      hypochondriacus = "A. hypochondriacus",
+      quitensis = "A. quitensis"
+    ),
+    Species = factor(Species, levels = c("A. hybridus", "A. hypochondriacus", "A. cruentus", "A. caudatus", "A. quitensis")),
+    highlight = ifelse(accession %in% paper_accessions, "yes", "no"),
+    domestication = ifelse(Species %in% c("A. hybridus", "A. quitensis"), "wild", "domesticated"),
+    Species = factor(Species, levels = c("A. hybridus", "A. hypochondriacus", "A. cruentus", "A. caudatus", "A. quitensis"))
+  )
+
+
+species_colors <- c(
+   `A. hybridus` = "#B53B3B",
+   `A. hypochondriacus` = "#3875AB", 
+   `A. cruentus` = "#BA9AEA",
+   `A. caudatus` = "#4ECE9C",
+   `A. quitensis` = "#EAAC29"
+   )
+
+# make map polygons
+all_countries <- map_data("world") %>%
+  select(lon = long, lat, group, id = subregion)
+
+
+# Plot map with all accessions, with 5 in paper highlighted
+ggplot() +
+  geom_polygon(data = all_countries,
+               aes(x = lon,
+                   y = lat,
+                   group = group),
+               fill = "grey60") +
+  geom_point(
+    data = subset(origins, highlight == "no"),
+    aes(x = longitude_east, y = latitude_north, fill = Species, shape = domestication),
+    size = 2.5,
+    colour = "black",
+    stroke = 0.2,
+    show.legend = TRUE
+  ) +
+  geom_point(
+    data = subset(origins, highlight == "yes"),
+    aes(x = longitude_east, y = latitude_north, fill = Species, shape = domestication),
+    size = 4,
+    colour = "black",
+    stroke = 0.6,
+    show.legend = FALSE
+  ) +
+  scale_shape_manual(values = c(domesticated = 21, wild = 23)) +
+  scale_fill_manual(values = species_colors) +
+  guides(
+    fill = guide_legend(override.aes = list(shape = c(23, 21, 21, 21, 23), size = 3)),
+    shape = "none"
+  ) +
+  labs(x = "Longitude",
+       y = "Latitude") + 
+  coord_cartesian(xlim = c(-115, -60),
+                  ylim = c(-40, 33)) +
+  theme_minimal() + 
+  theme(text = element_text(size = 12),
+        axis.text = element_text(color = "black"),
+        legend.position = "inside",
+        legend.position.inside = c(0.02, 0.35), 
+        legend.justification = c("left", "top"),  
+        legend.background = element_rect(fill = "white", color = NA),
+        legend.title = element_text(size = 10),
+        legend.text = element_text(size = 8, face = "italic"))
+ggsave("runs/panama1/plots/origin_map.pdf",  width = 4.5, height = 5.5, device = cairo_pdf)
+```
+
+Plot map including only 5 assembled in paper
+```{r}
+ggplot() +
+  geom_polygon(data = all_countries,
+               aes(x = lon,
+                   y = lat,
+                   group = group),
+               fill = "grey60") +
+  geom_point(
+    data = subset(origins, highlight == "yes"),
+    aes(x = longitude_east, y = latitude_north, fill = Species, shape = domestication),
+    size = 4,
+    colour = "black",
+    stroke = 0.6,
+    show.legend = T
+  ) +
+  scale_shape_manual(values = c(domesticated = 21, wild = 23)) +
+  scale_fill_manual(values = species_colors) +
+  guides(
+    fill = guide_legend(override.aes = list(shape = c(23, 21, 21, 21, 23), size = 3)),
+    shape = "none"
+  ) +
+  labs(x = "Longitude",
+       y = "Latitude") + 
+  coord_cartesian(xlim = c(-115, -55),
+                  ylim = c(-18, 20)) +
+  theme_minimal() + 
+  theme(text = element_text(size = 12),
+        axis.text = element_text(color = "black"),
+        axis.ticks = element_line(color = "black"),
+        panel.border = element_rect(colour = "black", fill = NA, linewidth = 0.8),
+        legend.position = "inside",
+        legend.position.inside = c(0.02, 0.65), 
+        legend.justification = c("left", "top"),  
+        legend.background = element_rect(fill = "white", color = NA),
+        legend.title = element_text(size = 10),
+        legend.text = element_text(size = 8, face = "italic"))
+ggsave("runs/panama1/plots/origin_map_filt.pdf",  width = 4.5, height = 3, device = cairo_pdf)
+
+
+
+
+```
+

@@ -1,0 +1,282 @@
+---
+title: "Circos_plot"
+author: "eludwig2"
+date: '2026-01-02'
+output: html_document
+---
+
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+rm(list = ls(all.names = TRUE)) 
+gc() 
+
+library(tidyverse)
+library(circlize)
+library(data.table)
+library(GenomicRanges)
+
+setwd("/Users/ellaludwig/hpc_mount/arc/")
+```
+
+
+## Setup
+Create functions to read in files
+```{r}
+read.gtf <- function(file){
+  # based on: https://www.biostars.org/p/272889/
+  # read in the gtf file:
+  gff <- fread(file)
+  setnames(gff, names(gff), c("chr","source","type","start","end","score","strand","phase","attributes"))
+  # subset attribute column into the gene and transcript id columns
+  # function for extracting the two attributes
+  extract_attributes <- function(gtf_column, att_of_interest){
+    att <- strsplit(gtf_column, "; ")
+    att <- gsub("\"","",unlist(att))
+    att <- gsub(";","",unlist(att))
+    if(!is.null(unlist(strsplit(att[grep(att_of_interest, att)], " ")))){
+      return( unlist(strsplit(att[grep(att_of_interest, att)], " "))[2])
+    }else{
+      return(NA)
+    }
+  }
+  # using the function to subset gene and transcript id:
+  gff$gene_id <- unlist(lapply(gff$attributes, extract_attributes, "gene"))
+  gff$transcript_id <- unlist(lapply(gff$attributes, extract_attributes, "transcript"))
+  return(gff)
+}
+
+# Create function for converting gtf dataframe to genomic ranges onbject
+Granges_from_gtf <- function(gtf){
+  # requires the GRanges and tidyverse packages
+  gene_structures <- gtf %>%
+  group_by(transcript_id) %>% # group by transcript id
+  summarise(gene_start = min(start),
+            gene_end = max(end),
+            seqnames = unique(chr), # all sequences should be on the same chromosome
+            gene_strand = unique(strand))
+  # use the gene_structures object to create the genomic ranges object
+  gene_ranges <- GRanges(seqnames = gene_structures$seqnames, 
+                         ranges = IRanges(start=gene_structures$gene_start, 
+                                          end=gene_structures$gene_end,
+                                          names = gene_structures$transcript_id), 
+                         strand = gene_structures$gene_strand)
+  return(gene_ranges)
+}
+```
+
+
+
+## Circos plot
+
+Load in data and format
+```{r}
+
+setwd("/Users/ellaludwig/hpc_mount/arc/")
+
+accession <- "AM00359"
+species <- "A. quitensis"
+
+genome_bed_file <- paste0("runs/", accession, "_assembly/annotate_repeats/", accession, "_softmasked.fa.fai")
+gene_anno_file <- paste0("runs/", accession, "_assembly/annotate_genes/", accession, ".filtered.gtf")
+rep_anno_file <- paste0("runs/", accession, "_assembly/annotate_repeats/", accession, "_corrected_man.fa.mod.EDTA.TEanno.gff3")
+rep_anno_file2 <- paste0("runs/", accession, "_assembly/annotate_repeats/", accession, "_corrected_man.fa.mod.EDTA.intact.gff3")
+centro_file <- paste0("runs/", accession, "_assembly/chrom_features/centromere/", accession, "_chrom_renamed.fa_centromere_range.txt")
+output_file <- paste0("runs/panama1/plots/", accession, "_circos.pdf")
+
+# the circlize package requires bed-like dataframes
+# load in the genome index file and create a bed-like dataframe
+genome_bed <- read.table(genome_bed_file)
+genome_bed <- genome_bed %>%
+  head(16) %>%
+  reframe(chr = V1,
+            start = 1,
+            end = V2)
+# define chromosome order:
+order <- as.numeric(gsub(".*_", "", genome_bed$chr))
+genome_bed$chr <- as.factor(genome_bed$chr)
+# reorder based on on order vector
+genome_bed$chr <- reorder(genome_bed$chr, order)
+
+# load in genome annotation
+gene_annotation <- read.gtf(gene_anno_file)
+
+# keep only the first isoform
+gene_bed <- gene_annotation %>%
+  group_by(gene_id) %>%
+  arrange(transcript_id) %>%
+  filter(transcript_id == dplyr::first(transcript_id)) %>%
+  ungroup() %>%
+  filter(type == "exon") %>%
+    reframe(chr = chr,
+            start = start,
+            end = end)
+
+# load in repetitive element annotation
+rep_annotation <- read.table(rep_anno_file)
+
+# remove multiple annotations for one repetitive element
+rep_annotation <- rep_annotation[!grepl("Parent", rep_annotation$V9),]
+colnames(rep_annotation) <- c("chr", "source", "type", "start", "end", "score",
+                              "strand", "phase", "attributes")
+# add TE id and classification
+rep_annotation <- rep_annotation %>%
+  mutate(id = sub(".*ID=([^;]+);.*", "\\1", attributes),
+         classification = sub(".*Classification=([^;]+);.*", "\\1", attributes))
+
+# make input structure
+rep_bed <- rep_annotation %>%
+  reframe(chr = chr,
+            start = start,
+            end = end)
+
+# Read in predicted centromere range
+centromeres <- read_tsv(centro_file, col_names = c("raw_chr", "start", "end"))
+centromeres <- centromeres %>%
+  mutate(
+    chr = paste0("chr_", str_remove(raw_chr, "chr")),
+    start = if_else(start == 0, 1, start)
+  ) %>%
+  select(chr, start, end)
+# reorder based on on order vector
+centromeres$chr <- reorder(centromeres$chr, order)
+
+# Plot circos 
+circos.clear()
+circos.par("start.degree" = 90)
+circos.genomicInitialize(data=genome_bed, 
+                         tickLabelsStartFromZero = F, 
+                         axis.labels.cex = 0.3,
+                         labels.cex = .6)
+# gene density
+circos.genomicDensity(gene_bed, 
+                      track.height=0.15,
+                      window.size = 1000000,
+                      col="dodgerblue3")
+# repetitive element density
+circos.genomicDensity(rep_bed,
+                      track.height=0.15,
+                      #window.size = 1000000,
+                      window.size = 1000000,
+                      col="forestgreen")
+# Add centromere track with rectangles
+circos.genomicTrack(centromeres, 
+                    panel.fun = function(region, value, ...) {
+                      circos.genomicRect(region, ybottom = 0, ytop = 1,
+                                         col = "black", border = NA, ...)
+                    }, 
+                    track.height = 0.05, 
+                    bg.border = NA,
+                    ylim = c(0, 1))
+text(0, 0, bquote(italic(.(species))), cex = 1.0)
+circos_plot <- recordPlot()
+
+pdf(output_file, width = 4, height = 4, )
+replayPlot(circos_plot)
+dev.off()
+
+
+
+```
+
+
+
+
+Plot with certain TE categories
+
+```{r}
+# load in repetitive element annotation
+rep_annotation <- read.table("../data/EDTA2_out/Ahypochondriacus_v3.fasta.mod.EDTA.TEanno.gff3")
+# remove multiple annotations for one repetitive element
+rep_annotation <- rep_annotation[!grepl("Parent", rep_annotation$V9),]
+colnames(rep_annotation) <- c("chr", "source", "type", "start", "end", "score",
+                              "strand", "phase", "attributes")
+# add TE id and classification
+rep_annotation <- rep_annotation %>%
+  mutate(id = sub(".*ID=([^;]+);.*", "\\1", attributes),
+         name = sub(".*Name=([^;]+);.*", "\\1", attributes),
+         classification = sub(".*classification=([^;]+);.*", "\\1", attributes),
+         method = sub(".*method=([^;]+).*", "\\1", attributes),
+         length = end-start) %>%
+  mutate(superfamily = sub("/.*","", classification))
+
+rep_annotation %>%
+  filter(classification == "DNA/Helitron",
+         method == "homology") %>%
+  group_by(name) %>%
+  summarise(count = n()) %>%
+  arrange(desc(count))
+
+rep_annotation %>%
+  filter(classification == "DNA/Helitron",
+         method == "structural") %>%
+  group_by(name) %>%
+  summarise(count = n()) %>%
+  arrange(desc(count))
+  
+
+# make input structure
+rep_bed <- rep_annotation %>%
+  summarize(chr = chr,
+            start = start,
+            end = end)
+
+LINE_bed <- rep_annotation %>%
+  filter(superfamily == "LINE") %>%
+  summarize(chr = chr,
+            start = start,
+            end = end)
+
+LTR_bed <- rep_annotation %>%
+  filter(superfamily == "LTR") %>%
+  summarize(chr = chr,
+            start = start,
+            end = end)
+
+DNA_bed <- rep_annotation %>%
+  filter(superfamily == "DNA") %>%
+  summarize(chr = chr,
+            start = start,
+            end = end)
+
+MITE_bed <- rep_annotation %>%
+  filter(superfamily == "MITE") %>%
+  summarize(chr = chr,
+            start = start,
+            end = end)
+
+#png(filename = "../plots/Supp_fig_TE_families_circos.png", width = 4800, height = 4800, res = 1200)
+jpeg(file = "../plots/Supp_fig_TE_families_circos.jpeg", width = 4800, height = 4800, res = 1200)
+circos.clear()
+circos.par("start.degree" = 90)
+circos.genomicInitialize(data=genome_bed, 
+                         tickLabelsStartFromZero = F, 
+                         axis.labels.cex = 0.3,
+                         labels.cex = 0.5)
+
+# gene density
+ circos.genomicDensity(gene_bed, 
+                       track.height=0.12,
+                       window.size = 1000000,
+                       col="#440154")
+
+# LTR density
+circos.genomicDensity(LTR_bed,
+                      track.height=0.12,
+                      window.size = 1000000,
+                      col="#365c8d")
+
+# LINE density
+circos.genomicDensity(LINE_bed,
+                      track.height=0.12,
+                      window.size = 1000000,
+                      col="#1fa187")
+
+# # DNA density
+circos.genomicDensity(DNA_bed,
+                      track.height=0.12,
+                      window.size = 1000000,
+                      col="#a0da39")
+
+dev.off()
+```

@@ -1,0 +1,294 @@
+---
+title: "genome_wide_telomere_contig_borders_centromeres"
+author: "eludwig2"
+date: '2026-01-01'
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+
+rm(list = ls(all.names = TRUE)) #will clear all objects includes hidden objects.
+gc() #free up memrory and report the memory usage.
+
+library(tidyverse)
+
+setwd("/Users/ellaludwig/hpc_mount/arc/")
+
+```
+
+
+Read in and format data
+```{r}
+
+
+setwd("/Users/ellaludwig/hpc_mount/arc/")
+
+accessions <- c("AM01113", "AM01080", "AM01297", "AM00588","AM00359")
+species <- c("A. hybridus", "A. hypochondriacus", "A. cruentus", "A. caudatus", "A. quitensis")
+
+all_combined <- list()
+all_centromeres <- list()
+
+for (accession in accessions) {
+  telomere_file <- paste0("runs/", accession, "_assembly/chrom_features/telomeres/tidk_telo_", accession, "_telomeric_repeat_windows.tsv")
+  contig_file <- paste0("runs/", accession, "_assembly/chrom_features/contig_breaks/tidk_contig_", accession, "_telomeric_repeat_windows.tsv")
+  centro_file <- paste0("runs/", accession, "_assembly/chrom_features/centromere/", accession, "_chrom_renamed.fa_centromere_range.txt")
+  
+  # Telomere data
+  telomere_data <- read_tsv(telomere_file, show_col_types = F) %>%
+    mutate(
+      window_mb = window / 1e6,
+      telomere_repeats = forward_repeat_number + reverse_repeat_number
+    ) %>%
+    select(id, window_mb, telomere_repeats)
+  
+  # N data
+  n_data <- read_tsv(contig_file, show_col_types = F) %>%
+    mutate(
+      window_mb = window / 1e6,
+      contig_border = if_else(forward_repeat_number >= 50, 100, 0)
+    ) %>%
+    select(id, window_mb, contig_border)
+  
+  # Join and annotate
+  combined <- full_join(telomere_data, n_data, by = c("id", "window_mb")) %>%
+    replace_na(list(telomere_repeats = 0, contig_border = 0)) %>%
+    mutate(accession = accession)
+  
+  all_combined[[accession]] <- combined
+  
+  # Centromeres
+  centromeres <- read_tsv(centro_file, col_names = c("raw_chr", "start", "end")) %>%
+    mutate(
+      id = paste0("chr_", str_remove(raw_chr, "chr")),
+      start_mb = start / 1e6,
+      end_mb = end / 1e6,
+      accession = accession
+    )
+  all_centromeres[[accession]] <- centromeres
+}
+
+# Combine all into data frames
+combined_df <- bind_rows(all_combined) %>%
+  mutate(id = factor(id, levels = paste0("chr_", 1:16)))
+centromere_df <- bind_rows(all_centromeres) %>%
+  mutate(id = factor(id, levels = paste0("chr_", 1:16)))
+
+# Add column with species name
+accession_to_species <- c(
+  "AM01113" = "A. hybridus",
+  "AM01080" = "A. hypochondriacus",
+  "AM01297" = "A. cruentus",
+  "AM00588" = "A. caudatus",
+  "AM00359" = "A. quitensis"
+)
+combined_df <- combined_df %>%
+  mutate(species = accession_to_species[accession])
+centromere_df <- centromere_df %>%
+  mutate(species = accession_to_species[accession])
+
+# Set order of accessions for plotting
+combined_df$species <- factor(combined_df$species, levels = species)
+centromere_df$species <- factor(centromere_df$species, levels = species)
+
+
+```
+
+
+Plot all chromosomes for all accessions together
+```{r}
+ggplot(combined_df, aes(x = window_mb)) +
+  # Centromere rectangles
+  geom_rect(
+    data = centromere_df,
+    aes(xmin = start_mb, xmax = end_mb, ymin = 0, ymax = Inf),
+    inherit.aes = FALSE,
+    fill = "lightblue",
+    alpha = 0.7
+  ) +
+  # Telomeric repeats
+  geom_line(aes(y = telomere_repeats), color = "black", linewidth = 1) +
+  # Contig borders
+  geom_line(aes(y = contig_border), color = "orange", linewidth = 0.5) +
+  facet_grid(species ~ id, scales = "free_x") +
+  labs(
+    x = "Chromosome Size (Mb)",
+    y = "Count"
+  ) +
+  theme_minimal() +
+  theme(
+    axis.title = element_text(size = 24),
+    axis.text = element_text(size = 24),
+    strip.text = element_text(size = 24),
+    strip.text.y = element_text(size = 24, face = "italic")
+  )
+ggsave("runs/panama1/plots/telos_centros_contig_borders_all.pdf", width = 42, height = 16, units = "in")
+
+
+
+```
+
+
+Loop through accessions and plot each accession individually (all chromosomes together)
+```{r}
+# Loop through each accession
+for (acc in accession) {
+  acc_combined <- combined_df %>% filter(accession == acc)
+  acc_centromere <- centromere_df %>% filter(accession == acc)
+  
+  p <- ggplot(acc_combined, aes(x = window_mb)) +
+    # Centromere rectangles
+    geom_rect(
+      data = acc_centromere,
+      aes(xmin = start_mb, xmax = end_mb, ymin = 0, ymax = Inf),
+      inherit.aes = FALSE,
+      fill = "lightblue",
+      alpha = 0.7
+    ) +
+    # Telomeric repeats
+    geom_line(aes(y = telomere_repeats), color = "black", linewidth = 1) +
+    # Contig borders
+    geom_line(aes(y = contig_border), color = "orange", linewidth = 0.5) +
+    facet_wrap(~ id, scales = "free_x") +
+    labs(
+      x = "Chromosome Size (Mb)",
+      y = "Count"
+    ) +
+    theme_minimal() +
+    theme(
+      plot.title = element_text(size = 22, face = "bold"),
+      axis.title = element_text(size = 18),
+      axis.text = element_text(size = 16),
+      strip.text = element_text(size = 18)
+    )
+  ggsave(filename = paste0("runs/panama1/plots/", acc, "_telos_centro_contig_borders.pdf"), plot = p, width = 16, height = 10, units = "in")
+}
+
+```
+
+Loop through chromosomes and plot each individually (all accessions together)
+```{r}
+
+# List of chromosomes to loop through
+chromosomes <- paste0("chr_", 1:16)
+
+# Loop through each chromosome and generate a separate plot
+for (chr in chromosomes) {
+  chr_combined <- combined_df %>% filter(id == chr)
+  chr_centromere <- centromere_df %>% filter(id == chr)
+  
+  p <- ggplot(chr_combined, aes(x = window_mb)) +
+    # Centromere rectangles
+    geom_rect(
+      data = chr_centromere,
+      aes(xmin = start_mb, xmax = end_mb, ymin = 0, ymax = Inf),
+      inherit.aes = FALSE,
+      fill = "lightblue",
+      alpha = 0.7
+    ) +
+    # Telomeric repeats
+    geom_line(aes(y = telomere_repeats), color = "black", linewidth = 1) +
+    # Contig borders
+    geom_line(aes(y = contig_border), color = "orange", linewidth = 0.5) +
+    facet_grid(accession ~ ., scales = "free_x") +
+    labs(
+      title = paste(chr),
+      x = "Chromosome Size (Mb)",
+      y = "Count"
+    ) +
+    theme_minimal() +
+    theme(
+      plot.title = element_text(size = 16, face = "bold"),
+      axis.title = element_text(size = 16),
+      axis.text = element_text(size = 16),
+      strip.text = element_text(size = 16)
+    )
+  
+  ggsave(filename = paste0("runs/panama1/plots/", chr, "_telos_centro_contig_borders.pdf"), plot = p, width = 8, height = 12, units = "in")
+}
+
+```
+
+
+Read in and plot only a single accession at a time 
+```{r}
+
+
+
+accession <- "AM00359"
+telomere_file <- paste0("tidk_telo_", accession, "_telomeric_repeat_windows.tsv")
+contig_file <- paste0("find_n_", accession, "_telomeric_repeat_windows.tsv")
+centro_file <- paste0(accession, "_softmasked_filtered_renamed.fasta_centromere_range.txt")
+output_plot <- paste0("", accession, "_tels_centro_contig_borders.pdf")
+
+# Read telomere repeat data
+telomere_data <- read_tsv(telomere_file, show_col_types = F) %>%
+  mutate(
+    window_mb = window / 1e6,
+    telomere_repeats = forward_repeat_number + reverse_repeat_number
+  ) %>%
+  select(id, window_mb, telomere_repeats)
+
+# Read N-count data (contig breaks)
+n_data <- read_tsv(contig_file, show_col_types = F) %>%
+  mutate(
+    window_mb = window / 1e6,
+    contig_border = if_else(forward_repeat_number >= 50, 100, 0)
+  ) %>%
+  select(id, window_mb, contig_border)
+
+# Join the two datasets
+combined <- full_join(telomere_data, n_data, by = c("id", "window_mb")) %>%
+  replace_na(list(telomere_repeats = 0, contig_border = 0))
+
+
+# Read in predicted centromere range
+centromeres <- read_tsv(centro_file, col_names = c("raw_chr", "start", "end"))
+centromeres <- centromeres %>%
+  mutate(
+    id = paste0("chr_", str_remove(raw_chr, "chr")),
+    start_mb = start / 1e6,
+    end_mb = end / 1e6
+  )
+
+# Ensure correct chromosome order
+combined <- combined %>%
+  mutate(id = factor(id, levels = paste0("chr_", 1:16)))
+centromeres <- centromeres %>%
+  mutate(id = factor(id, levels = paste0("chr_", 1:16)))
+
+
+# Plot
+ggplot(combined, aes(x = window_mb)) +
+  # Centromere background
+  geom_rect(
+    data = centromeres,
+    aes(xmin = start_mb, xmax = end_mb, ymin = 0, ymax = Inf),
+    inherit.aes = FALSE,
+    fill = "lightblue",
+    alpha = 0.7
+  ) +
+  # Telomeric repeats
+  geom_line(aes(y = telomere_repeats), color = "black", linewidth = 1) +
+  # Contig border signal
+  geom_line(aes(y = contig_border), color = "orange", linewidth = 0.5) +
+  facet_wrap(~ id, scales = "free_x") +
+  labs(
+    title = paste0(accession, " - Telomeric Repeats, Contig Borders, and Centromeres"),
+    x = "Chromosome Size (Mb)",
+    y = "Count"
+  ) +
+  theme_minimal() +
+  theme(
+    plot.title = element_text(size = 22, face = "bold"),
+    axis.title = element_text(size = 18),
+    axis.text = element_text(size = 16),
+    strip.text = element_text(size = 18)
+  )
+
+ggsave(output_plot, width = 16, height = 10, units = "in")
+
+
+
+```

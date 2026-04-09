@@ -1,0 +1,99 @@
+---
+title: "pca"
+author: "eludwig2"
+date: "`r Sys.Date()`"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+
+library(ggplot2)
+library(tidyverse)
+#library(forcats)
+#library(RColorBrewer)
+library(gplots)
+library(plotly)
+library(FactoMineR)
+library(factoextra)
+
+setwd("/Users/ellaludwig/hpc_mount/arc/")
+
+```
+
+
+```{r}
+setwd("/Users/ellaludwig/hpc_mount/arc/")
+
+pca <- read.delim("runs/panama1/pca/all_species_PC.txt")
+sample_info <- read.delim("runs/panama1/pca/samples_AGDB_withcoordinates.txt")
+
+pca <- inner_join(pca, sample_info, join_by(SampleID == sample_id))
+
+paper_accessions <- c("PI 642741",
+                          "PI 643058",
+                          "PI 511754",
+                          "PI 643036",
+                          "PI 490466")
+
+pca <- pca %>%
+  mutate(
+    Species = paste0("A. ", species),
+    highlight = ifelse(accession_number %in% paper_accessions, "yes", "no"),
+    domestication = ifelse(Species %in% c("A. hybridus", "A. quitensis"), "wild", "domesticated"),
+    Species = factor(Species, levels = c(
+      "A. hybridus",
+      "A. hypochondriacus",
+      "A. cruentus",
+      "A. caudatus",
+      "A. quitensis"
+    ))
+  )
+
+
+species_colors <- c(
+   `A. hybridus` = "#B53B3B",
+   `A. hypochondriacus` = "#3875AB", 
+   `A. cruentus` = "#BA9AEA",
+   `A. caudatus` = "#4ECE9C",
+   `A. quitensis` = "#EAAC29"
+   )
+
+
+ggplot(pca, aes(PC1, PC2)) +
+  geom_point(
+    data = subset(pca, highlight == "no"),
+    aes(fill = Species, shape = domestication),
+    size = 2.5,
+    colour = "black",
+    stroke = 0.2,
+    show.legend = TRUE
+  ) +
+  geom_point(
+    data = subset(pca, highlight == "yes"),
+    aes(fill = Species, shape = domestication),
+    size = 4,
+    colour = "black",
+    stroke = 0.8,
+    show.legend = FALSE
+  ) +
+  scale_shape_manual(values = c(domesticated = 21, wild = 23)) +
+  scale_fill_manual(values = species_colors) +
+  guides(
+    fill = guide_legend(override.aes = list(shape = c(23, 21, 21, 21, 23), size = 3)),
+    shape = "none"
+  ) +
+  labs(x = "PC 1 (64.69%)",
+       y = "PC 2 (29.67%)") + 
+  theme_classic() +
+  theme(text = element_text(size = 12),
+    panel.border = element_rect(colour = "black", fill = NA, linewidth = 0.8),
+    axis.line = element_blank(),
+    legend.position = "inside",
+    legend.position.inside = c(0.02, 0.98), 
+    legend.justification = c("left", "top"), 
+    legend.title = element_text(size = 10),
+    legend.text = element_text(size = 8, face = "italic"))
+ggsave("runs/panama1/plots/highlight_genome_accessions_pca.pdf", width = 4.5, height = 2.75, device = cairo_pdf)
+```
+

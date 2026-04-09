@@ -1,0 +1,94 @@
+#!/bin/bash -l
+
+# Define accessions and species prefixes (same order)
+ACCESSIONS=("AM01113" "hypov3" "AM01080" "AM01297" "AM00588" "AM00359")
+PREFIXES=("hb" "h3" "hp" "cr" "ca" "qu")
+
+BASE_DIR="/projects/ag-stetter/eludwig2/arc/ludwig_stetter_amaranth_pangenome/runs"
+
+# Output directory for BED files
+OUTDIR="${BASE_DIR}/panama1/synteny/mcscanx"
+mkdir -p "${OUTDIR}"
+
+
+COMBINED_BED="${OUTDIR}/combined.gff"
+> "${COMBINED_BED}"  # empty/initialize combined file
+
+for i in "${!ACCESSIONS[@]}"; do
+    ACC="${ACCESSIONS[$i]}"
+    PREF="${PREFIXES[$i]}"
+
+    GFF="${BASE_DIR}/${ACC}_assembly/annotate_genes/${ACC}.ragtag.scaffold.softmasked.helixer.gff3"
+    FILTERED_GFF="${BASE_DIR}/${ACC}_assembly/annotate_genes/${ACC}.filtered.gff3"
+    OUTBED="${OUTDIR}/${ACC}.gff"
+    ASSEMBLY="${BASE_DIR}/${ACC}_assembly/filter_assembly/${ACC}_softmasked_filtered.fasta"
+    GTF="${BASE_DIR}/${ACC}_assembly/annotate_genes/${ACC}.filtered.gtf"
+    CDS_FASTA="${BASE_DIR}/${ACC}_assembly/annotate_genes/${ACC}.filtered.cds.fa"
+    PROTEIN_FASTA="${BASE_DIR}/${ACC}_assembly/annotate_genes/${ACC}.filtered.prot.fa"
+
+    echo "Processing ${ACC} with prefix ${PREF} → ${OUTBED}"
+
+    # Filter for only chr_1 ... chr_16 (keep header lines too)
+    awk '$1 ~ /^#/ || $1 ~ /^chr_[1-9]$/ || $1 ~ /^chr_1[0-6]$/' "${GFF}" > "${FILTERED_GFF}"
+
+    # Extract gene features, convert to BED
+    awk -v pref="${PREF}" -v OFS="\t" '
+        $3 == "gene" {
+            if ($9 ~ /ID=([^;]+)/) {
+                id=$9
+                sub(/.*ID=/, "", id)
+                sub(/;.*$/, "", id)
+            } else {
+                next
+            }
+            chr=$1
+            sub(/^chr_/, "", chr)
+            print pref chr, $4, $5, id
+        }
+    ' "${FILTERED_GFF}" | sort -k1,1V -k2,2n > "${OUTBED}"
+
+
+    # Append to combined BED
+    cat "${OUTBED}" >> "${COMBINED_BED}"
+
+    # convert gff to gtf format
+    gffread \
+        -v \
+        -T \
+        --keep-genes \
+        ${FILTERED_GFF} > ${GTF}
+
+    # extract protein (-y) and cds (-x) fasta files
+    gffread \
+        -y ${PROTEIN_FASTA} \
+        -x ${CDS_FASTA} \
+        -g ${ASSEMBLY} \
+        ${GTF}
+
+    tmp="${PROTEIN_FASTA}.tmp"
+    awk '/^>/{sub(/\..*$/,"",$0)}1' "${PROTEIN_FASTA}" > "${tmp}" && mv "${tmp}" "${PROTEIN_FASTA}"
+
+done
+
+
+# Pairwise combined BEDs (e.g., BvsA, CvsB, …)
+echo "Creating pairwise combined BEDs…"
+for ((i=1; i<${#ACCESSIONS[@]}; i++)); do
+    CURR_ACC="${ACCESSIONS[$i]}"
+    PREV_ACC="${ACCESSIONS[$((i-1))]}"
+
+    CURR_BED="${OUTDIR}/${CURR_ACC}.gff"
+    PREV_BED="${OUTDIR}/${PREV_ACC}.gff"
+    PAIR_BED="${OUTDIR}/${CURR_ACC}_vs_${PREV_ACC}.gff"
+
+    echo "  → ${PAIR_BED}"
+    cat "${CURR_BED}" "${PREV_BED}" | sort -k1,1V -k2,2n > "${PAIR_BED}"
+done
+
+
+for i in "${!ACCESSIONS[@]}"; do
+    ACC="${ACCESSIONS[$i]}"
+    rm -f "${OUTDIR}/${ACC}.gff"
+done
+
+echo "Done. BED files written to ${OUTDIR}"

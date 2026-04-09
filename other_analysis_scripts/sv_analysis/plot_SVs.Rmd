@@ -1,0 +1,720 @@
+---
+title: "plot_SVs"
+author: "eludwig2"
+date: "`r Sys.Date()`"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+
+rm(list = ls(all.names = TRUE)) #will clear all objects includes hidden objects.
+gc() #free up memrory and report the memory usage.
+
+library(vcfR)
+library(tidyverse)
+library(ggbreak)
+library(UpSetR)
+
+setwd("/Users/ellaludwig/hpc_mount/arc/")
+```
+
+
+```{r}
+
+setwd("/Users/ellaludwig/hpc_mount/arc/")
+
+# Load VCF
+vcf <- read.vcfR("runs/panama1/id_svs/retro/panama1_merged.vcf.gz")
+
+# Add a unique row-based ID before extracting genotypes
+vcf@fix[, "ID"] <- paste0(vcf@fix[, "ID"], "_", seq_len(nrow(vcf@fix)))
+# Convert to a data frame
+df <- vcf@fix %>% as.data.frame(stringsAsFactors = FALSE)
+gt <- extract.gt(vcf) %>% as.data.frame(stringsAsFactors = FALSE)
+
+# Combine fixed and genotype info
+df_full <- cbind(df, gt)
+
+# Extract important details from INFO (CHR2 is "source" chrom for interchromosomal translocations)
+df_full <- df_full %>%
+  mutate(
+    SVLEN = as.integer(str_extract(INFO, "(?<=SVLEN=)(-?[0-9]+)")),
+    END = as.integer(str_extract(INFO, "(?<=END=)[0-9]+")),
+    CHR2  = str_extract(INFO, "(?<=CHR2=)[^;]+"),
+    SVTYPE = str_extract(INFO, "(?<=SVTYPE=)[^;]+")
+  )
+
+# Collapse long inversions and BNDs that have double entries in the VCF (one for each end)
+# Rule: for INV/BND, only keep row with POS < END
+sv_matrix <- df_full %>%
+  group_by(SVTYPE, SVLEN, CHROM, END) %>%
+  filter(!(SVTYPE %in% c("INV","BND") & POS < END)) %>%
+  ungroup()
+
+# Save as TSV
+#write_tsv(sv_matrix, "runs/panama1/id_svs/retro/panama1_merged.tsv")
+
+
+```
+
+Make SV presence/absence matrix for plotting
+```{r}
+
+# Read files
+#sv_matrix <- read.delim("runs/panama1/id_svs/retro/panama1_merged.tsv", header = TRUE)
+
+# Replace genotype from SURVIVOR with 1 for present and 0 for absent and make numeric 
+sv_matrix <- sv_matrix %>%
+  mutate(across(c(Ahypov3, AM01080, AM01297, AM00588, AM00359, AM01113),
+                ~ case_when(.x == "1/1" ~ 1, TRUE ~ 0))) %>%
+  mutate(across(c(Ahypov3, AM01080, AM01297, AM00588, AM00359, AM01113), as.numeric))
+
+
+
+# Adjust SVLEN to absolute value for plotting and rename samples to species names
+sv_matrix <- sv_matrix %>%
+  mutate(SVLEN_abs = abs(SVLEN)) %>%
+  select(ID, SVTYPE, CHROM, POS, END, SVLEN_abs, Ahypov3, AM01080, AM01297, AM00588, AM00359, AM01113) %>%
+  rename(
+    `A. caudatus` = `AM00588`,
+    `A. cruentus` = `AM01297`,
+    `A. hybridus` = `AM01113`,
+    `A. hypochondriacus` = `AM01080`,
+    `A. quitensis` = `AM00359`,
+    `A. hypochondriacus v3` = `Ahypov3`
+    )
+
+# Make sure SVTYPE is a factor and order it
+sv_matrix <- sv_matrix %>%
+  mutate(SVTYPE = factor(SVTYPE, levels = c("INS", "DEL", "DUP", "INV", "TRA" ))) 
+
+
+# Save as TSV
+#write_tsv(sv_matrix, "runs/panama1/id_svs/retro/sv_matrix.tsv")
+
+
+```
+
+Find and plot SVs conserved across genomes
+```{r}
+# Read in file
+#sv_matrix <- read.delim("runs/panama1/id_svs/retro/sv_matrix.tsv", header = TRUE)
+
+# Make sure SVTYPE is a factor and order it
+sv_matrix <- sv_matrix %>%
+  mutate(SVTYPE = factor(SVTYPE, levels = c("INS", "DEL", "DUP", "INV", "TRA" ))) 
+
+# Keep only SVs present in all genomes
+sv_all <- sv_matrix %>%
+  rowwise() %>%
+  mutate(genomes_present = sum(c_across(starts_with("A.")), na.rm = TRUE)) %>%
+  ungroup() %>%
+  filter(genomes_present == 6)
+
+
+# Count SVs in all genomes
+sv_summary_all <- sv_all %>%
+  count(SVTYPE, name = "n")
+
+sv_summary_all <- rbind(
+  sv_summary_all,
+  data.frame(SVTYPE = "DUP", n = 0))
+
+ggplot(sv_summary_all, aes(x = SVTYPE, y = n, fill = SVTYPE)) +
+  geom_bar(stat = "identity", position = "dodge") +
+  scale_y_break(c(15, 10000), scales = 2) +
+  labs(y = "Number of SVs", x = NULL, fill = NULL) +
+  scale_fill_manual(
+    values = c(
+      INS = "#7239DA",
+      DEL = "#7097FF",
+      DUP = "#DC267F",
+      TRA = "#FE6100",
+      INV = "#FFB000")) +
+  theme_minimal() +
+  theme(
+    axis.title.y = element_text(size = 16, vjust = -1.5),
+    axis.text.x = element_text(size = 16,  vjust = 1.15),
+    axis.text.y = element_text(size = 14),
+    legend.position = "none",)
+ggsave("runs/panama1/plots/sv_type_conserved.png", width = 12, height = 9, units = "cm", dpi = 1200)
+ggsave("runs/panama1/plots/sv_type_conserved.pdf", width = 12, height = 9, units = "cm", dpi = 1200)
+
+
+```
+
+Remove SVs found in all genomes (conserved differences between grain amaranths and retroflexus, not relevant for comparison)
+```{r}
+
+# Filter out SVs found in all genomes 
+sv_matrix_filt <- sv_matrix %>%
+  rowwise() %>%
+  mutate(genomes_present = sum(c_across(starts_with("A.")), na.rm = TRUE)) %>%
+  ungroup() %>%
+  filter(genomes_present != 6) %>%
+  select(-genomes_present)
+
+
+#write_tsv(sv_matrix_filt, "runs/panama1/id_svs/retro/sv_matrix_filt.tsv")
+
+```
+
+
+Get counts of how many of each SV per assembly, etc
+```{r}
+#sv_matrix_filt <- read.delim("runs/panama1/id_svs/retro/sv_matrix_filt.tsv", header = TRUE)
+
+
+assemblies <- c(
+  "A. hybridus",
+  "A. hypochondriacus v3",
+  "A. hypochondriacus",
+  "A. cruentus",
+  "A. caudatus",
+  "A. quitensis"
+)
+
+# Print overall number of each type of SV
+sv_matrix_filt %>%
+  count(SVTYPE)
+
+
+# Print table of number of each type of SV per assembly
+sv_matrix_filt %>%
+  pivot_longer(
+    cols = starts_with("A."),
+    names_to = "Assembly",
+    values_to = "Present"
+  ) %>%
+  filter(Present == 1) %>%
+  mutate(Assembly = factor(Assembly, levels = assemblies)) %>%
+  count(Assembly, SVTYPE) %>%
+  tidyr::pivot_wider(
+    names_from = SVTYPE,
+    values_from = n,
+    values_fill = 0
+  ) %>%
+  mutate(Total = rowSums(across(where(is.numeric))))
+
+# Print table of number of each type of unique SV per assembly
+sv_matrix_filt %>%
+  mutate(num_genomes = rowSums(across(starts_with("A.")))) %>%
+  filter(num_genomes == 1) %>%
+  pivot_longer(
+    cols = starts_with("A."),
+    names_to = "Genome",
+    values_to = "Present"
+  ) %>%
+  filter(Present == 1) %>% 
+  mutate(Genome = factor(Genome, levels = assemblies)) %>%
+  count(Genome, SVTYPE) %>%
+  pivot_wider(
+    names_from = SVTYPE,
+    values_from = n,
+    values_fill = 0
+  ) %>%
+  mutate(Total = rowSums(across(where(is.numeric))))
+
+```
+
+
+Plot histogram of SV sizes
+```{r}
+
+#sv_matrix_filt <- read.delim("runs/panama1/id_svs/sv_matrix_filt.tsv", header = TRUE)
+
+# Make sure SVTYPE is a factor and order it
+sv_matrix_filt <- sv_matrix_filt %>%
+  mutate(SVTYPE = factor(SVTYPE, levels = c("INS", "DEL", "DUP", "INV", "TRA" ))) 
+
+# Keep only SVs with lengths greater than 0 (exclude translocations which don't have a length calculated)
+sv_matrix_pos <- sv_matrix_filt %>% filter(SVLEN_abs > 0)
+
+# Define nicer labels for facets
+svtype_labels <- c(
+  INS = "Insertions",
+  DEL = "Deletions",
+  DUP = "Duplications",
+  TRA = "Translocations",
+  INV = "Inversions"
+)
+
+ggplot(sv_matrix_pos, aes(x = SVLEN_abs, fill = SVTYPE)) +
+  geom_histogram(color = "grey20", bins = 40, linewidth = 0.2) +
+  scale_x_log10() +
+  scale_y_continuous() +
+  scale_fill_manual(
+    values = c(
+      INS = "#7239DA",
+      DEL = "#7097FF",
+      DUP = "#FFB000",
+      TRA = "#FE6100",
+      INV = "#DC267F")) +
+  labs(
+    x = expression("SV length "(log[10]~"bp")),
+    y = expression("Number of SVs")
+  ) +
+  facet_wrap(~SVTYPE, scales = "free_y", nrow = 1, labeller = labeller(SVTYPE = svtype_labels)) +
+  theme_minimal() +
+  theme(
+    axis.title.y = element_text(size = 8),
+    axis.title.x = element_text(size = 8),
+    axis.text.x = element_text(size = 8),
+    axis.text.y = element_text(size = 8),
+    strip.text = element_text(size = 8),
+    plot.margin = margin(t = 0, r = 10, b = 0, l = 10),
+    legend.position = "none"
+  )
+ggsave("runs/panama1/plots/sv_histogram.png", width = 16, height = 4, units = "cm", dpi = 1200)
+ggsave("runs/panama1/plots/sv_histogram.pdf", width = 16, height = 4, units = "cm", dpi = 1200, device = cairo_pdf)
+
+#####
+ggplot(sv_matrix_pos, aes(x = SVLEN_abs, fill = SVTYPE)) +
+  geom_histogram(
+    color = "grey20",
+    position = "stack"
+  ) +
+  scale_x_log10() +
+  scale_y_log10() +
+  scale_fill_manual(
+    values = c(
+      INS = "#7239DA",
+      DEL = "#FFB000",
+      TRA = "#FE6100",
+      DUP = "#7097FF",
+      INV = "#DC267F"
+      )) +
+  labs(
+    x = expression("SV length "(log[10]~"bp")),
+    y = expression("Number of SVs "(log[10]~"Count")),
+    fill = "SV Type"
+  ) +
+  theme_minimal() +
+  theme(
+    axis.title.y = element_text(size = 18),
+    axis.title.x = element_text(size = 18),
+    axis.text.x = element_text(size = 16),
+    axis.text.y = element_text(size = 10),
+    legend.title = element_text(size = 16),
+    legend.text = element_text(size = 14),
+    legend.position.inside = c(0.80, 0.65))
+
+```
+
+Plot SVs per species
+```{r}
+
+# Pivot longer and count
+sv_counts <- sv_matrix_filt %>%
+  pivot_longer(cols = starts_with("A."), names_to = "Sample", values_to = "Present") %>%
+  filter(Present == 1) %>%
+  count(Sample, SVTYPE) %>%
+  mutate(Sample = factor(Sample, levels = c("A. hybridus", "A. hypochondriacus v3", "A. hypochondriacus", "A. cruentus", "A. caudatus", "A. quitensis")))
+
+ggplot(sv_counts, aes(x = Sample, y = n, fill = SVTYPE)) +
+  geom_bar(stat = "identity", position = "dodge") +
+  scale_y_break(c(800, 16000), scales = 1.2) + 
+  theme_minimal() +
+  labs(x = NULL, y = "Number of SVs", fill = "SV Type") +
+  scale_fill_manual(
+    values = c(
+      INS = "#7239DA",
+      DEL = "#7097FF",
+      DUP = "#FFB000",
+      TRA = "#FE6100",
+      INV = "#DC267F")) +
+  guides(fill = guide_legend(keywidth = unit(0.3, "cm"), keyheight = unit(0.3, "cm"))) +
+  theme(
+    axis.title.y = element_text(size = 8, hjust = .8),
+    axis.text.x = element_text(face = "italic", size = 8, angle = 45, hjust = 1, vjust = 1.05),
+    axis.text.y = element_text(size = 8),
+    legend.title = element_text(size = 8),
+    legend.text = element_text(size = 6),
+    panel.grid.major.x = element_blank())
+ggsave("runs/panama1/plots/sv_type_per_species_all.pdf", width = 9.5, height = 6, units = "cm", dpi = 1200, device = cairo_pdf)
+ggsave("runs/panama1/plots/sv_type_per_species_all.png", width = 9.5, height = 6, units = "cm", dpi = 1200)
+
+
+```
+
+
+Plot unique SVs per genome
+```{r}
+sv_matrix_nov3 <- select(sv_matrix_filt, -`A. hypochondriacus v3`)
+sv_matrix_noquit <- select(sv_matrix_filt, -`A. quitensis`)
+
+
+# Create a new column with count of genomes where SV is present
+sv_unique <- sv_matrix_filt %>%
+  rowwise() %>%
+  mutate(genomes_present = sum(as.numeric(c_across(starts_with("A."))), na.rm = TRUE)) %>%
+  ungroup() %>%
+  filter(genomes_present == 1)
+
+# Create a new column with count of genomes where SV is present
+sv_unique <- sv_matrix_noquit %>%
+  rowwise() %>%
+  mutate(genomes_present = sum(as.numeric(c_across(starts_with("A."))), na.rm = TRUE)) %>%
+  ungroup() %>%
+  filter(genomes_present == 1)
+
+
+# Count SVs unique to one genome
+unique_per_genome <- sv_unique %>%
+  pivot_longer(cols = starts_with("A."), names_to = "Sample", values_to = "Present") %>%
+  filter(Present == 1) %>%
+  count(Sample, SVTYPE) %>%
+  mutate(Sample = factor(Sample, levels = c("A. hybridus", "A. hypochondriacus v3", "A. hypochondriacus", "A. cruentus", "A. caudatus", "A. quitensis")))
+
+# Count SVs unique to one genome
+unique_per_genome <- sv_unique %>%
+  pivot_longer(cols = starts_with("A."), names_to = "Sample", values_to = "Present") %>%
+  filter(Present == 1) %>%
+  count(Sample, SVTYPE) %>%
+  mutate(Sample = factor(Sample, levels = c("A. hybridus", "A. hypochondriacus v3", "A. hypochondriacus", "A. cruentus", "A. caudatus")))
+
+ggplot(unique_per_genome, aes(x = Sample, y = n, fill = SVTYPE)) +
+  geom_bar(stat = "identity", position = "dodge") +
+  scale_y_break(c(500, 1600), scales = 1.5) + 
+  theme_minimal() +
+  labs(x = NULL, y = "Number of SVs", fill = "SV Type") +
+  scale_fill_manual(
+    values = c(
+      INS = "#7239DA",
+      DEL = "#7097FF",
+      DUP = "#FFB000",
+      TRA = "#FE6100",
+      INV = "#DC267F")) +
+  guides(fill = guide_legend(keywidth = unit(0.3, "cm"), keyheight = unit(0.3, "cm"))) +
+  theme(
+    axis.title.y = element_text(size = , hjust = .8),
+    axis.text.x = element_text(face = "italic", size = 8, angle = 45, hjust = 1, vjust = 1.05),
+    axis.text.y = element_text(size = 8),
+    legend.title = element_text(size = 8),
+    legend.text = element_text(size = 6),
+    panel.grid.major.x = element_blank())
+ggsave("runs/panama1/plots/sv_type_per_species_unique_noquit.pdf", width = 9.35, height = 6, units = "cm", dpi = 1200, device = cairo_pdf)
+ggsave("runs/panama1/plots/sv_type_per_species_unique_noquit.png", width = 9.35, height = 6, units = "cm", dpi = 1200)
+
+
+
+
+```
+
+
+
+Plot SVs that add or remove sequence
+```{r}
+setwd("/Users/ellaludwig/hpc_mount/arc/")
+
+# Filter to keep only SVs that change sequence length (add or remove)
+svlen <- sv_matrix_filt %>% 
+  filter(SVTYPE == "INS"| SVTYPE == "DUP" | SVTYPE == "DEL")
+
+# Change to long format
+svlen_long <- svlen %>%
+  pivot_longer(
+    cols = all_of(starts_with("A.")),
+    names_to = "Genome",
+    values_to = "Present"
+  ) %>%
+  filter(Present == 1) %>%
+  select(-c(CHROM, POS, END, Present))
+
+# Summarize total SV lengths by genome and type and make DEL values negative for plotting
+svlen_summary <- svlen_long %>%
+  mutate(
+    SVTYPE = case_when(
+      SVTYPE == "INS" ~ "INS",
+      SVTYPE == "DUP" ~ "DUP",
+      SVTYPE == "DEL" ~ "DEL"
+    )
+  ) %>%
+  group_by(Genome, SVTYPE) %>%
+  summarise(total_len = sum(SVLEN_abs), .groups = "drop") %>%
+  mutate(total_len = ifelse(SVTYPE == "DEL", -total_len, total_len)) %>%
+  mutate(total_len = total_len / 1e6) %>%
+  mutate(Genome = factor(Genome, levels = c("A. hybridus", "A. hypochondriacus v3", "A. hypochondriacus", "A. cruentus", "A. caudatus", "A. quitensis")))
+
+# ensure stable genome order 
+genomes <- c(
+  "A. hybridus",
+  "A. hypochondriacus v3",
+  "A. hypochondriacus",
+  "A. cruentus",
+  "A. caudatus",
+  "A. quitensis"
+)
+
+xlevels <- unlist(lapply(genomes, function(g) {
+  c(
+    paste0(g, "__pos"),
+    paste0(g, "__neg"),
+    paste0(g, "__space")
+  )
+}))
+
+svlen_summary <- svlen_summary %>%
+  mutate(
+    side = ifelse(SVTYPE == "DEL", "neg", "pos"),
+    Genome = factor(Genome, levels = genomes),
+    xvar = paste0(Genome, "__", side),
+    xvar = factor(xvar, levels = xlevels)
+  )
+
+spacers <- data.frame(
+  xvar = paste0(genomes, "__space"),
+  total_len = 0,
+  SVTYPE = "SPACER"
+)
+
+plot_df <- bind_rows(
+  svlen_summary,
+  spacers
+) %>% 
+  mutate(
+    xvar = factor(xvar, levels = xlevels),
+    SVTYPE = factor(SVTYPE, levels = c("DUP", "INS", "DEL", "SPACER"))
+  )
+
+xlabels <- setNames(rep("", length(xlevels)), xlevels)
+
+for (g in genomes) {
+  xlabels[[paste0(g, "__pos")]] <- g
+  xlabels[[paste0(g, "__neg")]] <- ""
+  xlabels[[paste0(g, "__space")]] <- ""
+}
+
+ggplot(plot_df, aes(x = xvar, y = total_len, fill = SVTYPE)) +
+  geom_col(width = 1) +
+  geom_hline(yintercept = 0, color = "black") +
+  scale_x_discrete(labels = xlabels) +
+  scale_fill_manual(values = c(
+    INS = "#7239DA",
+    DEL = "#7097FF",
+    DUP = "#FFB000",
+    "SPACER" = NA),
+    breaks = c("INS", "DUP", "DEL"),
+    na.translate = FALSE) +
+  labs(
+    x = NULL,
+    y = "Total SV length (Mb)",
+    fill = "SV Type"
+  ) +
+  guides(fill = guide_legend(keywidth = unit(0.3, "cm"), keyheight = unit(0.3, "cm"))) +
+  theme_minimal() +
+  theme(
+    axis.title.y = element_text(size = 8),
+    axis.text.x = element_text(face = "italic", size = 8, angle = 45, hjust = 1, vjust = 1.15),
+    axis.text.y = element_text(size = 8),
+    legend.title = element_text(size = 8),
+    legend.text = element_text(size = 6),
+    legend.position = "top",
+    panel.grid.major.x = element_blank()
+  )
+ggsave("runs/panama1/plots/sv_sums_per_species_total.pdf", width = 8, height = 13, units = "cm", dpi = 1200, device = cairo_pdf)
+ggsave("runs/panama1/plots/sv_sums_per_species_total.png", width = 8, height = 13, units = "cm", dpi = 1200)
+
+
+```
+
+
+
+
+
+Plot SVs as proportion of genomes
+```{r}
+
+
+hypov3 <- sv_matrix_filt %>% filter(`A. hypochondriacus v3` == 1)
+hypo <- sv_matrix_filt %>% filter(`A. hypochondriacus` == 1)
+cru <- sv_matrix_filt %>% filter(`A. cruentus` == 1)
+caud <- sv_matrix_filt %>% filter(`A. caudatus` == 1)
+quit <- sv_matrix_filt %>% filter(`A. quitensis` == 1)
+hyb <- sv_matrix_filt %>% filter(`A. hybridus` == 1)
+
+sum(hypov3$SVLEN_abs)
+sum(hypo$SVLEN_abs)
+sum(cru$SVLEN_abs)
+sum(caud$SVLEN_abs)
+sum(quit$SVLEN_abs)
+sum(hyb$SVLEN_abs)
+
+
+# Create the dataframe
+assembly_totals <- data.frame(
+  assembly = c("A. hypochondriacus v3", "A. hypochondriacus", "A. cruentus", "A. caudatus", "A. quitensis", "A. hybridus"),
+  length = c(434.9, 436.6, 442.7, 419.6, 422.1, 425.4),
+  SV = c(287.0, 260.2, 247.0, 259.9, 257.8, 148.8)
+)
+
+
+assembly_totals <- assembly_totals %>%
+  mutate(
+    length = as.numeric(as.character(length)),
+    SV = as.numeric(as.character(SV)),
+    non_SV = length - SV,
+    percent = round((SV / length) * 100, 1),
+    assembly = factor(assembly, levels = c("A. hybridus", "A. quitensis", "A. caudatus", "A. cruentus", "A. hypochondriacus", "A. hypochondriacus v3"))
+  )
+
+# Reshape for stacked barplot (only SV and non_SV)
+df_long <- assembly_totals %>%
+  pivot_longer(cols = c("SV", "non_SV"), names_to = "category", values_to = "value")
+
+# Stacked horizontal barplot with SV percentage label
+ggplot(df_long, aes(x = assembly, y = value, fill = category)) +
+  geom_bar(stat = "identity") +
+  geom_text(
+    data = assembly_totals,
+    aes(x = assembly, y = SV/2, label = paste0(percent, "%")),
+    color = "white",
+    size = 3.5,
+    inherit.aes = FALSE
+  ) +
+  scale_fill_manual(values = c("SV" = "grey20", "non_SV" = "grey70"),
+                    labels = c("non-SV", "SV")) +
+  labs(x = NULL, y = "Assembly length (Mb)", fill = NULL) +
+  coord_flip()+
+  theme_minimal() +
+  theme(
+  axis.title.x = element_text(size = 12),
+  axis.text.x = element_text(size = 12),
+  axis.text.y = element_text(face = "italic", size = 12, hjust = 1, margin = margin(r = -15)),
+  panel.grid.major.y = element_blank(),
+  legend.position = "none")
+ggsave("runs/panama1/plots/sv_proportion.png", width = 24, height = 5.5, units = "cm", dpi = 1200)
+ggsave("runs/panama1/plots/sv_proportion.pdf", width = 24, height = 5.5, units = "cm", dpi = 1200, device = cairo_pdf)
+
+
+
+```
+
+
+
+
+
+
+
+Find and plot SVs found only in both wild species
+```{r}
+sv_wild <- subset(
+  sv_matrix_filt,
+  `A. hybridus` == 1 &
+  `A. quitensis` == 1 &
+  `A. caudatus` == 0 &
+  `A. hypochondriacus` == 0 &
+  `A. cruentus` == 0
+)
+
+# Count SVs in all genomes
+sv_summary_wild <- sv_wild %>%
+  count(SVTYPE, name = "n")
+
+sv_summary_wild <- rbind(
+  sv_summary_wild,
+  data.frame(SVTYPE = "INV", n = 0),
+  data.frame(SVTYPE = "TRA", n = 0),
+  data.frame(SVTYPE = "DUP", n = 0))
+
+
+ggplot(sv_wild, aes(x = SVLEN_abs, fill = SVTYPE)) +
+  geom_histogram(
+    color = "grey20",
+    position = "stack",
+    bins = 25) +
+  scale_x_log10() +
+  scale_y_continuous() +
+  scale_fill_manual(
+    values = c(
+      INS = "#7239DA",
+      DEL = "#FFB000"),
+    labels = c(
+      #INS = "INS (n=266)",
+      #DEL = "DEL (n=227)",
+      INS = "16,972 10,538 17,844",
+      DEL = "18,503 18,516"
+    )) +
+  labs(
+    x = expression("SV length "(log[10]~"bp")),
+    y = expression("Number of SVs"),
+    fill = "SV Type") +
+  theme_minimal() +
+  theme(
+    axis.title.y = element_text(size = 12),
+    axis.title.x = element_text(size = 14),
+    axis.text.x = element_text(size = 14),
+    axis.text.y = element_text(size = 14),
+   # strip.text = element_text(size = 18),
+    legend.position = "inside",
+    legend.position.inside = c(0.2, 0.7), 
+    legend.justification = c("left", "top"),  
+    legend.background = element_rect(fill = "white", color = NA),
+    legend.title = element_text(size = 14),
+    legend.text = element_text(size = 12)
+  )
+
+ggsave("runs/panama1/plots/sv_type_wild.png", width = 6.2, height = 8.5, units = "cm", dpi = 1200)
+ggsave("runs/panama1/plots/sv_type_wild.pdf", width = 6.2, height = 8.5, units = "cm", dpi = 1200)
+ggsave("runs/panama1/plots/sv_labels.pdf", width = 6.2, height = 8.5, units = "cm", dpi = 1200)
+```
+
+
+
+
+Plot Upset plot
+```{r}
+
+set_cols <- c("A. hybridus", "A. quitensis", "A. caudatus", 
+              "A. cruentus", "A. hypochondriacus", "A. hypochondriacus v3")
+
+# Just the 0/1 matrix for these species
+sv_matrix_filt[set_cols] <- lapply(sv_matrix_filt[set_cols], as.numeric)
+sv_sets <- sv_matrix_filt[, set_cols]
+
+pdf("runs/panama1/plots/sv_upset_plot.pdf", width = 7.5, height = 5)
+
+upset(
+  sv_sets,
+  sets = set_cols,
+  nintersects = 40,
+  keep.order = TRUE,
+  order.by = "freq",
+  number.angles = 60,
+  sets.x.label = "# of SVs",
+  mainbar.y.label = "SV Intersections",
+  text.scale = c(
+    1.7, #intersection size title
+    1.5, #intersection size tick labels
+    1.7, #set size title
+    1,   #set size tick labels
+    2,   #set names
+    1.2  #numbers above bars
+  )
+)
+
+dev.off()
+
+```
+
+
+```{r}
+
+upset(
+  sv_matrix_filt,
+  intersect = c("A. quitensis", "A. caudatus", "A. cruentus", "A. hypochondriacus", "A. hybridus"),
+  name = "Sample",
+  base_annotations = list(
+    'Intersection size' = intersection_size(
+      aes(fill = SVTYPE)
+    ) +
+      scale_fill_brewer(palette = "Set2") +
+      labs(y = "SV Intersections")
+  ),
+  set_sizes = upset_set_size() +
+    labs(y = "# of SVs"),
+  width_ratio = 0.15
+)
+```
+
