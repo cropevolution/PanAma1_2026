@@ -1,8 +1,8 @@
 # PanAma1_2026
-Scripts used in "The grain amaranth pangenome reveals domestication-associated changes in diversity and function of structural variation" (https://www.biorxiv.org/content/10.64898/2026.01.08.698315v2)
+Scripts used in "The grain amaranth pangenome reveals domestication-associated changes in diversity and function of structural variation" (https://doi.org/10.64898/2026.01.08.698315)
 
 ## Script Organization
-Scripts for assembling and genomes are in genome_assembly_scripts (along with assembly assessment scripts), while scripts for other analyses (synteny, structural variation, gene presence/absence, orthologous genes, etc) are found in other_analysis_scripts
+Scripts for assembling and genomes are in genome_assembly_scripts (along with assembly assessment scripts), while scripts for other analyses (synteny, structural variation, gene presence/absence, orthologous genes, etc) are found in other_analysis_scripts. All bash scripts were run on the University of Cologne's high-performance computing cluster RAMSES, while Rmd files were created and run in RStudio running R v4.3.1.
 
 All files, scripts, and directories are named based on the Stetter Lab internal accession numbers that track individual seeds. The corresponding USDA GRIN accession numbers are:
   - AM01113 = PI 511754
